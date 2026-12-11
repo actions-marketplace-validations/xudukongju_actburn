@@ -91,12 +91,12 @@ export function renderTerminal(report, options = {}) {
   }
 
   if (report.runners.length > 0) {
-    lines.push(`${c.bold}RUNNER TIERS${c.reset}`);
+    lines.push(`${c.bold}RUNNER TIERS (2026 OFFICIAL PRICING)${c.reset}`);
     for (const r of report.runners) {
       const barLen = Math.max(1, Math.round((r.sharePct / 100) * 20));
       const bar = r.multiplier >= 10 ? `${c.accent}${"#".repeat(barLen)}${c.reset}` : `${c.teal}${"#".repeat(barLen)}${c.reset}`;
       lines.push(
-        `  ${padRight(r.label, 22)} ${padRight(bar, useColor ? 29 : 21)} ${padLeft(`${r.sharePct}%`, 6)}  ${padLeft(`${r.billableMinutes} billable m`, 15)}  ${padLeft(`${formatUsd(r.monthlyUsd)}/mo`, 10)}`
+        `  ${padRight(r.label, 28)} ${padRight(bar, useColor ? 29 : 21)} ${padLeft(`${r.sharePct}%`, 6)}  ${padLeft(`${r.billableMinutes}m`, 8)}  ${padLeft(`${formatUsd(r.monthlyUsd)}/mo`, 10)}`
       );
     }
     lines.push("");
@@ -168,6 +168,11 @@ export function renderTerminal(report, options = {}) {
     }
     lines.push("");
   }
+
+  lines.push(
+    `${c.dim}Pricing basis: ${meta.pricingReference || "2026 GitHub Actions official runner pricing"} (standard quota multipliers 1x/2x/10x; USD billed at exact per-minute SKU rates).${c.reset}`
+  );
+  lines.push("");
 
   return lines.join("\n");
 }

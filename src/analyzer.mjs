@@ -4,7 +4,8 @@
 // 3. Cache bleed attribution (verified-log + inferred-bimodal)
 // 4. Agent/bot retry, cancellation & rapid-repush churn audit
 
-export const BASE_LINUX_USD_PER_MIN = 0.008;
+export const BASE_LINUX_USD_PER_MIN = 0.006;
+export const PRICING_REFERENCE = "2026 GitHub Actions official runner pricing";
 
 const WASTED_CONCLUSIONS = new Set([
   "cancelled",
@@ -64,20 +65,33 @@ const LOG_RESERVE_ERROR_PATTERNS = [
   /Failed to save:/i
 ];
 
+function round4(n) {
+  return Math.round((n || 0) * 10_000) / 10_000;
+}
+
 /**
  * Classify a GitHub Actions runner from job labels (and optional runner name).
- * Follows GitHub Actions official per-minute billing multipliers:
- * - Linux standard (2-core): 1x ($0.008/min)
- * - Windows standard (2-core): 2x ($0.016/min)
- * - macOS standard: 10x ($0.080/min)
- * - Larger runners: scaled by core count / tier
- * - Self-hosted: 0x ($0.000/min, tracked separately)
+ * Follows 2026 GitHub Actions official per-minute runner pricing (USD/min)
+ * while preserving standard included-minute quota multipliers (1x/2x/10x):
+ * - Linux 2-core x64 standard: $0.006/min (1x quota)
+ * - Linux 2-core arm64 standard: $0.005/min (1x quota)
+ * - Windows 2-core x64 standard: $0.010/min (2x quota)
+ * - Windows 2-core arm64 standard: $0.008/min (2x quota)
+ * - macOS standard (3/4-core, e.g. macos-14 / macos-15 / macos-latest): $0.062/min (10x quota)
+ * - Larger runners (direct per-minute billing, outside standard included minutes):
+ *   - Linux x64: 4c $0.012, 8c $0.022, 16c $0.042 ($0.002 + cores * $0.0025)
+ *   - Linux arm64: 4c $0.008, 8c $0.014, 16c $0.026 ($0.002 + cores * $0.0015)
+ *   - Windows x64: 4c $0.022, 8c $0.042, 16c $0.082 ($0.002 + cores * $0.005)
+ *   - Windows arm64: 4c $0.014, 8c $0.026 ($0.002 + cores * $0.003)
+ *   - macOS 12-core large: $0.077/min; macOS 5-core M2 Pro (xlarge): $0.102/min
+ * - Self-hosted: $0.000/min (0x, tracked separately)
  */
 export function classifyRunner(labels = [], runnerName = "") {
   const normalized = (Array.isArray(labels) ? labels : [])
     .map((l) => String(l || "").trim().toLowerCase())
     .filter(Boolean);
   const joined = `${normalized.join(" ")} ${String(runnerName || "").toLowerCase()}`;
+  const isArm = /(?:^|[-_\s])arm(?:64)?(?=$|[-_\s])/.test(joined);
 
   if (normalized.includes("self-hosted") || /\bself-hosted\b/.test(joined)) {
     const os = /macos|osx|darwin/.test(joined)
@@ -87,9 +101,11 @@ export function classifyRunner(labels = [], runnerName = "") {
         : "linux";
     return {
       tier: "self-hosted",
-      label: "Self-hosted",
+      label: "Self-hosted ($0/min)",
       os,
+      arch: isArm ? "arm64" : "x64",
       multiplier: 0,
+      quotaMultiplier: 0,
       usdPerMin: 0,
       selfHosted: true,
       isLarger: false
@@ -102,34 +118,43 @@ export function classifyRunner(labels = [], runnerName = "") {
 
   const isMac = normalized.some((l) => l.startsWith("macos")) || /\bmacos\b/.test(joined);
   if (isMac) {
-    if (/\bxlarge\b|\b12[-_\s]?cores?\b/.test(joined)) {
+    if (/\bxlarge\b|\bm2[-_\s]?pro\b|\b5[-_\s]?cores?\b/.test(joined)) {
+      const usdPerMin = 0.102;
       return {
         tier: "macos-xlarge",
-        label: "macOS XLarge (15x)",
+        label: "macOS M2 Pro ($0.102/min)",
         os: "macos",
-        multiplier: 15,
-        usdPerMin: Number((BASE_LINUX_USD_PER_MIN * 15).toFixed(4)),
+        arch: "arm64",
+        multiplier: round1(usdPerMin / BASE_LINUX_USD_PER_MIN),
+        quotaMultiplier: null,
+        usdPerMin,
         selfHosted: false,
         isLarger: true
       };
     }
-    if (/\blarge\b/.test(joined)) {
+    if (/\blarge\b|\bmacos[-_]?l\b|\b12[-_\s]?cores?\b/.test(joined)) {
+      const usdPerMin = 0.077;
       return {
         tier: "macos-large",
-        label: "macOS Large (15x)",
+        label: "macOS 12-core ($0.077/min)",
         os: "macos",
-        multiplier: 15,
-        usdPerMin: Number((BASE_LINUX_USD_PER_MIN * 15).toFixed(4)),
+        arch: "x64",
+        multiplier: round1(usdPerMin / BASE_LINUX_USD_PER_MIN),
+        quotaMultiplier: null,
+        usdPerMin,
         selfHosted: false,
         isLarger: true
       };
     }
+    const macArch = isArm || /\bmacos-(14|15|latest)\b/.test(joined) ? "arm64" : "x64";
     return {
       tier: "macos",
-      label: "macOS (10x)",
+      label: "macOS ($0.062/min · 10x)",
       os: "macos",
+      arch: macArch,
       multiplier: 10,
-      usdPerMin: Number((BASE_LINUX_USD_PER_MIN * 10).toFixed(4)),
+      quotaMultiplier: 10,
+      usdPerMin: 0.062,
       selfHosted: false,
       isLarger: false
     };
@@ -138,24 +163,54 @@ export function classifyRunner(labels = [], runnerName = "") {
   const isWindows = normalized.some((l) => l.startsWith("windows")) || /\bwindows\b/.test(joined);
   if (isWindows) {
     if (cores && cores >= 4) {
-      // GitHub Windows larger runners: 4-core=$0.032 (4x), 8-core=$0.064 (8x), 16-core=$0.128 (16x)
-      const multiplier = cores;
+      if (isArm) {
+        const usdPerMin = round4(0.002 + cores * 0.003);
+        return {
+          tier: `windows-arm64-${cores}c`,
+          label: `Windows arm64 ${cores}c ($${usdPerMin.toFixed(3)}/min)`,
+          os: "windows",
+          arch: "arm64",
+          multiplier: round1(usdPerMin / BASE_LINUX_USD_PER_MIN),
+          quotaMultiplier: null,
+          usdPerMin,
+          selfHosted: false,
+          isLarger: true
+        };
+      }
+      const usdPerMin = round4(0.002 + cores * 0.005);
       return {
         tier: `windows-${cores}c`,
-        label: `Windows ${cores}-core (${multiplier}x)`,
+        label: `Windows ${cores}c ($${usdPerMin.toFixed(3)}/min)`,
         os: "windows",
-        multiplier,
-        usdPerMin: Number((BASE_LINUX_USD_PER_MIN * multiplier).toFixed(4)),
+        arch: "x64",
+        multiplier: round1(usdPerMin / BASE_LINUX_USD_PER_MIN),
+        quotaMultiplier: null,
+        usdPerMin,
         selfHosted: false,
         isLarger: true
       };
     }
+    if (isArm) {
+      return {
+        tier: "windows-arm64",
+        label: "Windows arm64 ($0.008/min · 2x)",
+        os: "windows",
+        arch: "arm64",
+        multiplier: 2,
+        quotaMultiplier: 2,
+        usdPerMin: 0.008,
+        selfHosted: false,
+        isLarger: false
+      };
+    }
     return {
       tier: "windows",
-      label: "Windows (2x)",
+      label: "Windows ($0.010/min · 2x)",
       os: "windows",
+      arch: "x64",
       multiplier: 2,
-      usdPerMin: Number((BASE_LINUX_USD_PER_MIN * 2).toFixed(4)),
+      quotaMultiplier: 2,
+      usdPerMin: 0.01,
       selfHosted: false,
       isLarger: false
     };
@@ -163,24 +218,55 @@ export function classifyRunner(labels = [], runnerName = "") {
 
   // Linux (ubuntu-* / linux / default GitHub-hosted)
   if (cores && cores >= 4) {
-    // GitHub Linux larger runners: 4-core=$0.016 (2x), 8-core=$0.032 (4x), 16-core=$0.064 (8x)
-    const multiplier = Math.max(2, Math.round(cores / 2));
+    if (isArm) {
+      const usdPerMin = round4(0.002 + cores * 0.0015);
+      return {
+        tier: `linux-arm64-${cores}c`,
+        label: `Linux arm64 ${cores}c ($${usdPerMin.toFixed(3)}/min)`,
+        os: "linux",
+        arch: "arm64",
+        multiplier: round1(usdPerMin / BASE_LINUX_USD_PER_MIN),
+        quotaMultiplier: null,
+        usdPerMin,
+        selfHosted: false,
+        isLarger: true
+      };
+    }
+    const usdPerMin = round4(0.002 + cores * 0.0025);
     return {
       tier: `linux-${cores}c`,
-      label: `Linux ${cores}-core (${multiplier}x)`,
+      label: `Linux ${cores}c ($${usdPerMin.toFixed(3)}/min)`,
       os: "linux",
-      multiplier,
-      usdPerMin: Number((BASE_LINUX_USD_PER_MIN * multiplier).toFixed(4)),
+      arch: "x64",
+      multiplier: round1(usdPerMin / BASE_LINUX_USD_PER_MIN),
+      quotaMultiplier: null,
+      usdPerMin,
       selfHosted: false,
       isLarger: true
     };
   }
 
+  if (isArm) {
+    return {
+      tier: "linux-arm64",
+      label: "Linux arm64 ($0.005/min · 1x)",
+      os: "linux",
+      arch: "arm64",
+      multiplier: 1,
+      quotaMultiplier: 1,
+      usdPerMin: 0.005,
+      selfHosted: false,
+      isLarger: false
+    };
+  }
+
   return {
     tier: "linux",
-    label: "Linux (1x)",
+    label: "Linux ($0.006/min · 1x)",
     os: "linux",
+    arch: "x64",
     multiplier: 1,
+    quotaMultiplier: 1,
     usdPerMin: BASE_LINUX_USD_PER_MIN,
     selfHosted: false,
     isLarger: false
@@ -190,6 +276,9 @@ export function classifyRunner(labels = [], runnerName = "") {
 /**
  * GitHub rounds each job's execution duration UP to the nearest whole minute.
  * Zero-second / skipped jobs incur 0 billable minutes.
+ * `billableMinutes` reflects included-plan minute consumption for standard runners
+ * (1x/2x/10x) or Linux-x64 cost-equivalent minutes for larger runners;
+ * `costUsd` is always computed directly from 2026 official per-minute USD rates.
  */
 export function billableMinutesForJob(execSeconds, runnerInfo) {
   if (!Number.isFinite(execSeconds) || execSeconds <= 0) {
@@ -199,8 +288,8 @@ export function billableMinutesForJob(execSeconds, runnerInfo) {
   if (runnerInfo.selfHosted) {
     return { roundedMinutes, billableMinutes: 0, costUsd: 0 };
   }
-  const billableMinutes = roundedMinutes * runnerInfo.multiplier;
-  const costUsd = roundedMinutes * runnerInfo.usdPerMin;
+  const billableMinutes = round1(roundedMinutes * runnerInfo.multiplier);
+  const costUsd = round4(roundedMinutes * runnerInfo.usdPerMin);
   return { roundedMinutes, billableMinutes, costUsd };
 }
 
@@ -413,8 +502,8 @@ export function analyzeDataset(dataset) {
 
   const billingNote =
     isPrivate === true
-      ? "Private repo: GitHub Actions official standard & larger runner rates with whole-minute job ceiling."
-      : "Public repos get free GitHub-hosted standard runners; figures show private-repo equivalent billable min & USD.";
+      ? "Private repo: 2026 GitHub Actions official USD/min rates with whole-minute job ceiling (standard plan quota multipliers: 1x/2x/10x)."
+      : "Public repos get free standard runners; figures show 2026 private-repo USD rates & 1x/2x/10x plan-minute quota equivalents.";
 
   // Aggregation maps
   const workflowMap = new Map();
@@ -569,9 +658,12 @@ export function analyzeDataset(dataset) {
           tier: runnerInfo.tier,
           label: runnerInfo.label,
           os: runnerInfo.os,
+          arch: runnerInfo.arch,
           multiplier: runnerInfo.multiplier,
+          quotaMultiplier: runnerInfo.quotaMultiplier,
           usdPerMin: runnerInfo.usdPerMin,
           selfHosted: runnerInfo.selfHosted,
+          isLarger: runnerInfo.isLarger,
           jobs: 0,
           rawMinutes: 0,
           roundedMinutes: 0,
@@ -840,6 +932,7 @@ export function analyzeDataset(dataset) {
   const rapidRepushBursts = [];
   const overlappingRuns = [];
   let overlappingWasteMinutes = 0;
+  let overlappingWasteUsd = 0;
 
   for (const [, group] of runsByWorkflowBranch.entries()) {
     if (group.length < 2) continue;
@@ -864,10 +957,12 @@ export function analyzeDataset(dataset) {
           nextRunId: next.id,
           prevConclusion: prev.conclusion,
           supersededCompleted: isSupersededNotCancelled,
-          billableMinutes: prev.billableMinutes
+          billableMinutes: prev.billableMinutes,
+          observedUsd: prev.observedUsd
         });
         if (isSupersededNotCancelled) {
           overlappingWasteMinutes += overlapMinutes;
+          overlappingWasteUsd += prev.observedUsd;
         }
       }
     }
@@ -883,6 +978,9 @@ export function analyzeDataset(dataset) {
         const wastedInBurst = burst
           .slice(0, -1)
           .reduce((s, r) => s + r.billableMinutes, 0);
+        const supersededUsd = burst
+          .slice(0, -1)
+          .reduce((s, r) => s + r.observedUsd, 0);
         rapidRepushBursts.push({
           workflow: burst[0].workflow,
           branch: burst[0].branch,
@@ -891,7 +989,8 @@ export function analyzeDataset(dataset) {
           runCount: burst.length,
           spanMinutes: round1(spanMinutes),
           totalBillableMinutes: round1(totalBurstBillable),
-          supersededBillableMinutes: round1(wastedInBurst)
+          supersededBillableMinutes: round1(wastedInBurst),
+          supersededUsd: round2(supersededUsd)
         });
       }
     };
@@ -1029,9 +1128,12 @@ export function analyzeDataset(dataset) {
       tier: r.tier,
       label: r.label,
       os: r.os,
+      arch: r.arch,
       multiplier: r.multiplier,
+      quotaMultiplier: r.quotaMultiplier,
       usdPerMin: r.usdPerMin,
       selfHosted: r.selfHosted,
+      isLarger: r.isLarger,
       jobs: r.jobs,
       rawMinutes: round1(r.rawMinutes),
       roundedMinutes: r.roundedMinutes,
@@ -1147,6 +1249,7 @@ export function analyzeDataset(dataset) {
       projectionFactor: round2(projectionFactor),
       projectionNote,
       billingNote,
+      pricingReference: PRICING_REFERENCE,
       logVerifiedJobs
     },
     summary: {
@@ -1199,6 +1302,7 @@ export function analyzeDataset(dataset) {
       overlappingRunsCount: overlappingRuns.length,
       overlappingUnCancelledCount: overlappingRuns.filter((o) => o.supersededCompleted).length,
       overlappingWasteMinutes: round1(overlappingWasteMinutes),
+      overlappingWasteUsd: round2(overlappingWasteUsd),
       overlappingRuns: overlappingRuns.slice(0, 20)
     },
     recentRuns: recentRuns.sort((a, b) => (parseTimestampMs(b.createdAt) || 0) - (parseTimestampMs(a.createdAt) || 0)),

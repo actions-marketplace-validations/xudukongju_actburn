@@ -64,5 +64,5 @@ outputs:
     description: "Path to the generated HTML report, if html-path was provided."
 
 runs:
-  using: "node20"
+  using: "node24"
   main: "src/action-entry.mjs"

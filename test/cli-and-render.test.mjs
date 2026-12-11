@@ -141,3 +141,27 @@ test("renderHtml strictly escapes malicious repo, workflow, job, and step string
   // Escaped forms must appear cleanly
   assert.ok(html.includes("&lt;/script&gt;&lt;img") || html.includes("\\u003c/script\\u003e"));
 });
+
+test("repository source files contain no hardcoded personal paths and action.yml targets node24", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const filesToInspect = [
+    "action.yml",
+    "README.md",
+    "package.json",
+    "bin/actburn.mjs",
+    ...fs
+      .readdirSync(path.join(repoRoot, "src"))
+      .filter((f) => f.endsWith(".mjs"))
+      .map((f) => path.join("src", f))
+  ];
+
+  for (const rel of filesToInspect) {
+    const content = fs.readFileSync(path.join(repoRoot, rel), "utf8");
+    assert.equal(/\/Users\/[A-Za-z0-9._-]+\//i.test(content), false, `personal macOS home path found in ${rel}`);
+    assert.equal(/\/home\/[A-Za-z0-9._-]+\//i.test(content), false, `personal Linux home path found in ${rel}`);
+    assert.equal(/C:\\Users\\[A-Za-z0-9._-]+\\/i.test(content), false, `personal Windows home path found in ${rel}`);
+  }
+
+  const actionYml = fs.readFileSync(path.join(repoRoot, "action.yml"), "utf8");
+  assert.match(actionYml, /using:\s*["']?node24["']?/);
+});

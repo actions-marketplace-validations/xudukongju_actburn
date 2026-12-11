@@ -17,10 +17,14 @@ const API_BASE = "https://api.github.com";
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_CONCURRENCY = 6;
 
-const FALLBACK_GH_PATHS = [
-  "gh",
-  "/Users/huangxiaosong/Desktop/astra/插件开发/.tools/github-cli/gh"
-];
+function getGhBinCandidates() {
+  const candidates = [];
+  if (process.env.GH_BIN && process.env.GH_BIN.trim()) {
+    candidates.push(process.env.GH_BIN.trim());
+  }
+  candidates.push("gh");
+  return candidates;
+}
 
 /**
  * Resolve GitHub token without ever exposing it to logs or outputs.
@@ -36,7 +40,7 @@ export function resolveGitHubToken(explicitToken = "") {
     return { token: process.env.GH_TOKEN.trim(), source: "GH_TOKEN" };
   }
 
-  for (const ghBin of FALLBACK_GH_PATHS) {
+  for (const ghBin of getGhBinCandidates()) {
     if (ghBin !== "gh" && !fs.existsSync(ghBin)) continue;
     try {
       const out = execFileSync(ghBin, ["auth", "token"], {
@@ -312,7 +316,8 @@ async function mapWithConcurrency(items, limit, worker) {
 }
 
 function getCacheFilePath(cacheKeyObj) {
-  const dir = path.join(os.tmpdir(), "actburn-cache");
+  const uid = typeof process.getuid === "function" ? String(process.getuid()) : "user";
+  const dir = path.join(os.tmpdir(), `actburn-cache-${uid}`);
   const hash = crypto.createHash("sha256").update(JSON.stringify(cacheKeyObj)).digest("hex").slice(0, 24);
   return { dir, file: path.join(dir, `${hash}.json`) };
 }
@@ -332,9 +337,9 @@ function readCachedDataset(cacheKeyObj) {
 function writeCachedDataset(cacheKeyObj, dataset) {
   const { dir, file } = getCacheFilePath(cacheKeyObj);
   try {
-    fs.mkdirSync(dir, { recursive: true });
-    // Dataset contains zero credentials — purely public/read-only run metadata
-    fs.writeFileSync(file, JSON.stringify(dataset), "utf8");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // Metadata cache only (never called when --with-logs is active, and contains zero credentials)
+    fs.writeFileSync(file, JSON.stringify(dataset), { encoding: "utf8", mode: 0o600 });
   } catch {
     // non-fatal if tmpdir is read-only
   }
@@ -354,7 +359,8 @@ export async function fetchGitHubDataset(options) {
   const days = options.days ? Math.max(1, Number(options.days)) : null;
   const workflowFilter = options.workflow ? String(options.workflow).trim().toLowerCase() : null;
   const withLogs = Boolean(options.withLogs);
-  const useCache = options.cache !== false;
+  // Never write raw job log lines to shared /tmp; keep --with-logs strictly in memory.
+  const useCache = options.cache !== false && !withLogs;
 
   const cacheKey = { repo: `${owner}/${repo}`, maxRuns, days, workflowFilter, withLogs };
   if (useCache) {

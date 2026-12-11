@@ -6,7 +6,7 @@
 [![Node >=20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-GitHub Actions hides where your CI time and budget actually go. A single `macos-14` job bills at **10x** Linux minutes and rounds every job up to a whole minute; silent `actions/cache` misses turn 23-second installs into 2m 37s stalls; and automated coding agents or dependency bots pushing rapid commits onto the same PR without `concurrency.cancel-in-progress: true` quietly burn 30–50% of your minutes on superseded or failed runs.
+GitHub Actions hides where your CI time and budget actually go. A single `macos-14` job burns **$0.062/min** (**10x** included-plan Linux minutes) and rounds every job up to a whole minute; silent `actions/cache` misses turn 23-second installs into 2m 37s stalls; and automated coding agents or dependency bots pushing rapid commits onto the same PR without `concurrency.cancel-in-progress` quietly burn 30–50% of your minutes on superseded or failed runs.
 
 `actburn` pulls your recent workflow runs directly from the GitHub REST API (reusing `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token` — or anonymously on public repos), runs four attribution engines locally with **zero runtime dependencies** and **no SaaS backend**, and outputs a terminal summary, GitHub Job Summary Markdown, JSON, or a self-contained single-file interactive HTML waterfall report.
 
@@ -52,13 +52,13 @@ npx actburn owner/repo --json --max-monthly-usd 100 --max-waste-pct 30
 1. **Critical Path & Step Latency (`p50` / `p95` + Queue Wait)**  
    Reconstructs per-run critical chains across parallel and sequential `needs:` jobs, measures runner queue wait (`started_at - created_at`), and ranks the exact jobs and steps holding builds open.
 
-2. **Runner Multiplier Billing & 30-Day Projection**  
-   Applies GitHub Actions official whole-minute job ceiling (`Math.ceil(seconds / 60)`, 0s skipped) and runner multipliers:
-   - Linux standard: **1x** (`$0.008/min`)
-   - Windows standard: **2x** (`$0.016/min`)
-   - macOS standard: **10x** (`$0.080/min`)
-   - Larger runners (e.g. `ubuntu-latest-4-cores`, `ubuntu-24.04-8-cores`, `windows-2022-8-cores`, `macos-14-large`) and `self-hosted` (**0x**, tracked separately)  
-   *Note: GitHub-hosted standard runners are free on public repositories. `actburn` always labels public-repo runs clearly and shows private-repo equivalent billable minutes and USD.*
+2. **2026 Official Runner Pricing, Quota Multipliers & 30-Day Projection**  
+   Applies GitHub Actions' whole-minute job ceiling (`Math.ceil(seconds / 60)`, 0s skipped) and explicitly separates **included-plan quota multipliers** (`1x` / `2x` / `10x` for standard runners) from **2026 GitHub Actions official per-minute USD rates**:
+   - Linux standard 2-core: **`$0.006/min`** x64 (`ubuntu-latest`) · **`$0.005/min`** arm64 (`ubuntu-24.04-arm`) — **1x** plan quota
+   - Windows standard 2-core: **`$0.010/min`** x64 (`windows-latest`) · **`$0.008/min`** arm64 (`windows-11-arm`) — **2x** plan quota
+   - macOS standard (3/4-core, e.g. `macos-14` / `macos-15` / `macos-latest`): **`$0.062/min`** — **10x** plan quota
+   - Larger runners (billed directly per minute outside standard included quotas): Linux x64 (`4c $0.012`, `8c $0.022`, `16c $0.042`), Linux arm64 (`4c $0.008`, `8c $0.014`), Windows x64 (`4c $0.022`, `8c $0.042`), Windows arm64 (`4c $0.014`, `8c $0.026`), macOS 12-core large (`$0.077/min`), macOS 5-core M2 Pro xlarge (`$0.102/min`), plus `self-hosted` (**`$0/min`**, tracked separately)  
+   *Note: GitHub-hosted standard runners are free on public repositories. `actburn` always labels public-repo runs clearly and shows private-repo equivalent quota minutes and 2026 USD estimates.*
 
 3. **Cache Bleed Attribution (`verified-log` vs `inferred-bimodal`)**  
    Quantifies hit rate, hit vs miss median duration, per-miss penalty seconds, and cumulative lost minutes through two explicitly labeled evidence paths:
@@ -70,9 +70,9 @@ npx actburn owner/repo --json --max-monthly-usd 100 --max-waste-pct 30
 
 ---
 
-## GitHub Marketplace Action
+## GitHub Marketplace Action (`node24`)
 
-Drop `actburn` into a scheduled workflow or pull request check to publish a Markdown audit card to `GITHUB_STEP_SUMMARY`, optionally upload the interactive HTML report as an artifact, and fail when projected spend or waste percentage crosses your threshold:
+Drop `actburn` into a scheduled workflow or pull request check (runs natively on GitHub Actions' `node24` runtime) to publish a Markdown audit card to `GITHUB_STEP_SUMMARY`, optionally upload the interactive HTML report as an artifact, and fail when projected spend or waste percentage crosses your threshold:
 
 ```yaml
 name: CI Cost & Churn Audit
@@ -168,8 +168,8 @@ actburn [owner/repo] [options]
 ## Privacy & Read-Only Guarantee
 
 - **Strictly read-only**: `actburn` only issues `GET` requests to GitHub's Actions REST API and never modifies repositories, caches, workflows, or pull requests.
-- **Zero telemetry, zero backend**: all analysis and HTML rendering execute locally in Node.js (`>=20`) with zero third-party runtime dependencies.
-- **Token hygiene**: `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token` credentials are kept in memory only, never written to cache files, stdout, JSON, Markdown, or HTML reports, and are stripped automatically before following cross-origin log download redirects.
+- **Zero telemetry, zero backend**: all analysis and HTML rendering execute locally in Node.js (`>=20` for CLI, `node24` for the GitHub Action) with zero third-party runtime dependencies.
+- **Token & cache hygiene**: `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token` (or an explicit `GH_BIN` override) credentials stay in memory only, are stripped automatically on cross-origin log redirects, and `--with-logs` job log text is processed strictly in memory without writing plaintext logs to `/tmp`. Standard metadata cache files live under a per-UID `0700` temp directory with `0600` file permissions.
 
 ## License
 

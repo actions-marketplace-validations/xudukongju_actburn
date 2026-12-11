@@ -10,36 +10,71 @@ import {
   percentile
 } from "../src/analyzer.mjs";
 
-test("classifyRunner handles standard, larger, and self-hosted runners", () => {
+test("classifyRunner matches 2026 GitHub Actions official pricing across x64, arm64, larger, and self-hosted SKUs", () => {
   const linux = classifyRunner(["ubuntu-latest"]);
   assert.equal(linux.multiplier, 1);
-  assert.equal(linux.usdPerMin, 0.008);
+  assert.equal(linux.quotaMultiplier, 1);
+  assert.equal(linux.usdPerMin, 0.006);
+  assert.equal(linux.arch, "x64");
   assert.equal(linux.selfHosted, false);
+
+  const linuxArm = classifyRunner(["ubuntu-24.04-arm"]);
+  assert.equal(linuxArm.tier, "linux-arm64");
+  assert.equal(linuxArm.multiplier, 1);
+  assert.equal(linuxArm.quotaMultiplier, 1);
+  assert.equal(linuxArm.usdPerMin, 0.005);
+  assert.equal(linuxArm.arch, "arm64");
 
   const win = classifyRunner(["windows-2022"]);
   assert.equal(win.multiplier, 2);
-  assert.equal(win.usdPerMin, 0.016);
+  assert.equal(win.quotaMultiplier, 2);
+  assert.equal(win.usdPerMin, 0.01);
+  assert.equal(win.arch, "x64");
+
+  const winArm = classifyRunner(["windows-11-arm"]);
+  assert.equal(winArm.tier, "windows-arm64");
+  assert.equal(winArm.multiplier, 2);
+  assert.equal(winArm.quotaMultiplier, 2);
+  assert.equal(winArm.usdPerMin, 0.008);
+  assert.equal(winArm.arch, "arm64");
 
   const mac = classifyRunner(["macos-14"]);
   assert.equal(mac.multiplier, 10);
-  assert.equal(mac.usdPerMin, 0.08);
+  assert.equal(mac.quotaMultiplier, 10);
+  assert.equal(mac.usdPerMin, 0.062);
 
   const linux4 = classifyRunner(["ubuntu-latest-4-cores"]);
   assert.equal(linux4.multiplier, 2);
-  assert.equal(linux4.usdPerMin, 0.016);
+  assert.equal(linux4.quotaMultiplier, null);
+  assert.equal(linux4.usdPerMin, 0.012);
   assert.equal(linux4.isLarger, true);
 
   const linux8 = classifyRunner(["ubuntu-24.04-8-cores"]);
-  assert.equal(linux8.multiplier, 4);
-  assert.equal(linux8.usdPerMin, 0.032);
+  assert.equal(linux8.usdPerMin, 0.022);
+  assert.equal(linux8.isLarger, true);
+
+  const linuxArm4 = classifyRunner(["ubuntu-24.04-arm64-4-cores"]);
+  assert.equal(linuxArm4.tier, "linux-arm64-4c");
+  assert.equal(linuxArm4.usdPerMin, 0.008);
+  assert.equal(linuxArm4.isLarger, true);
 
   const win8 = classifyRunner(["windows-2022-8-cores"]);
-  assert.equal(win8.multiplier, 8);
-  assert.equal(win8.usdPerMin, 0.064);
+  assert.equal(win8.usdPerMin, 0.042);
+  assert.equal(win8.multiplier, 7);
+  assert.equal(win8.isLarger, true);
+
+  const winArm4 = classifyRunner(["windows-11-arm64-4-cores"]);
+  assert.equal(winArm4.tier, "windows-arm64-4c");
+  assert.equal(winArm4.usdPerMin, 0.014);
 
   const macLarge = classifyRunner(["macos-14-large"]);
-  assert.equal(macLarge.multiplier, 15);
-  assert.equal(macLarge.usdPerMin, 0.12);
+  assert.equal(macLarge.usdPerMin, 0.077);
+  assert.equal(macLarge.isLarger, true);
+
+  const macXLarge = classifyRunner(["macos-14-xlarge"]);
+  assert.equal(macXLarge.usdPerMin, 0.102);
+  assert.equal(macXLarge.multiplier, 17);
+  assert.equal(macXLarge.isLarger, true);
 
   const selfHosted = classifyRunner(["self-hosted", "linux", "x64"]);
   assert.equal(selfHosted.multiplier, 0);
@@ -47,22 +82,31 @@ test("classifyRunner handles standard, larger, and self-hosted runners", () => {
   assert.equal(selfHosted.selfHosted, true);
 });
 
-test("billableMinutesForJob applies GitHub whole-minute ceiling and zero-second skip", () => {
+test("billableMinutesForJob applies GitHub whole-minute ceiling, zero-second skip, and exact 2026 USD rates", () => {
   const linux = classifyRunner(["ubuntu-latest"]);
+  const linuxArm = classifyRunner(["ubuntu-24.04-arm"]);
+  const win = classifyRunner(["windows-latest"]);
   const mac = classifyRunner(["macos-14"]);
   const selfHosted = classifyRunner(["self-hosted", "linux"]);
 
   assert.deepEqual(billableMinutesForJob(0, mac), { roundedMinutes: 0, billableMinutes: 0, costUsd: 0 });
   assert.deepEqual(billableMinutesForJob(-5, linux), { roundedMinutes: 0, billableMinutes: 0, costUsd: 0 });
 
-  assert.deepEqual(billableMinutesForJob(1, linux), { roundedMinutes: 1, billableMinutes: 1, costUsd: 0.008 });
-  assert.deepEqual(billableMinutesForJob(60, linux), { roundedMinutes: 1, billableMinutes: 1, costUsd: 0.008 });
-  assert.deepEqual(billableMinutesForJob(61, linux), { roundedMinutes: 2, billableMinutes: 2, costUsd: 0.016 });
+  assert.deepEqual(billableMinutesForJob(1, linux), { roundedMinutes: 1, billableMinutes: 1, costUsd: 0.006 });
+  assert.deepEqual(billableMinutesForJob(60, linux), { roundedMinutes: 1, billableMinutes: 1, costUsd: 0.006 });
+  assert.deepEqual(billableMinutesForJob(61, linux), { roundedMinutes: 2, billableMinutes: 2, costUsd: 0.012 });
 
+  // arm64 Linux consumes 1x plan quota but bills at $0.005/min
+  assert.deepEqual(billableMinutesForJob(61, linuxArm), { roundedMinutes: 2, billableMinutes: 2, costUsd: 0.01 });
+
+  // Windows standard consumes 2x plan quota (4 billable min) but bills directly at 2 * $0.010 = $0.020 (NOT 4 * $0.006)
+  assert.deepEqual(billableMinutesForJob(61, win), { roundedMinutes: 2, billableMinutes: 4, costUsd: 0.02 });
+
+  // macOS standard consumes 10x plan quota (20 billable min) and bills at 2 * $0.062 = $0.124
   const mac61 = billableMinutesForJob(61, mac);
   assert.equal(mac61.roundedMinutes, 2);
   assert.equal(mac61.billableMinutes, 20);
-  assert.equal(Number(mac61.costUsd.toFixed(4)), 0.16);
+  assert.equal(Number(mac61.costUsd.toFixed(4)), 0.124);
 
   const sh = billableMinutesForJob(125, selfHosted);
   assert.equal(sh.roundedMinutes, 3);

@@ -56,13 +56,19 @@ export function renderMarkdown(report) {
 
   // Runner Tiers
   if (report.runners.length > 0) {
-    out.push("### Runner Tier Share");
+    out.push("### Runner Tier Share (2026 Official Pricing)");
     out.push("");
-    out.push("| Runner Tier | Multiplier | Jobs | Raw Min | Billable Min | Share | Est. 30d USD |");
-    out.push("| :--- | ---: | ---: | ---: | ---: | ---: | ---: |");
+    out.push("| Runner Tier | 2026 Rate | Quota / Equiv | Jobs | Raw Min | Billable Min | Share | Est. 30d USD |");
+    out.push("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
     for (const r of report.runners) {
+      const rateStr = r.selfHosted ? "$0.000/min" : `$${Number(r.usdPerMin || 0).toFixed(3)}/min`;
+      const multStr = r.selfHosted
+        ? "0x (self)"
+        : r.quotaMultiplier
+          ? `${r.quotaMultiplier}x quota`
+          : `${r.multiplier}x equiv`;
       out.push(
-        `| ${escMd(r.label)} | ${r.selfHosted ? "0x (self)" : `${r.multiplier}x`} | ${r.jobs} | ${r.rawMinutes} | ${r.billableMinutes} | ${r.sharePct}% | ${formatUsd(r.monthlyUsd)} |`
+        `| ${escMd(r.label)} | ${rateStr} | ${multStr} | ${r.jobs} | ${r.rawMinutes} | ${r.billableMinutes} | ${r.sharePct}% | ${formatUsd(r.monthlyUsd)} |`
       );
     }
     out.push("");
@@ -128,6 +134,10 @@ export function renderMarkdown(report) {
       out.push("");
     }
   }
+
+  out.push(
+    `<sub>Pricing basis: ${escMd(meta.pricingReference || "2026 GitHub Actions official runner pricing")}. Standard plan-minute multipliers (1x/2x/10x) measure included quota consumption; USD figures use exact 2026 per-minute SKU rates.</sub>`
+  );
 
   return out.join("\n");
 }

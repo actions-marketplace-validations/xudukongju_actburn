@@ -3,6 +3,85 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { BASE_LINUX_USD_PER_MIN } from "./analyzer.mjs";
+
+function stripYamlComments(content) {
+  return content
+    .split(/\r?\n/)
+    .map((line) => {
+      if (/^\s*#/.test(line)) return "";
+      let inSingle = false;
+      let inDouble = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (ch === "'" && !inDouble) inSingle = !inSingle;
+        else if (ch === '"' && !inSingle) inDouble = !inDouble;
+        else if (ch === "#" && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join("\n");
+}
+
+function isTruthyCancelInProgressValue(rawVal) {
+  const cleaned = String(rawVal || "")
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .trim();
+  if (!cleaned) return false;
+  if (/^true$/i.test(cleaned)) return true;
+  if (/^false$/i.test(cleaned)) return false;
+  // Accept GitHub Actions expressions such as ${{ github.ref != 'refs/heads/main' }}
+  // while rejecting literal ${{ false }}.
+  const exprMatch = cleaned.match(/^\$\{\{([\s\S]+)\}\}$/);
+  if (exprMatch) {
+    const inner = exprMatch[1].trim();
+    if (!inner || /^false$/i.test(inner)) return false;
+    return true;
+  }
+  return false;
+}
+
+function detectConcurrencyConfig(uncommented) {
+  const hasConcurrency = /^\s*concurrency\s*:/m.test(uncommented);
+  if (!hasConcurrency) {
+    return { hasConcurrency: false, hasCancelInProgress: false };
+  }
+
+  let hasCancelInProgress = false;
+  // Match both multi-line `cancel-in-progress: <val>` and inline flow map `{ ..., cancel-in-progress: <val> }`,
+  // prioritizing full `${{ ... }}` expressions (which may contain commas and closing braces).
+  const re = /\bcancel-in-progress\s*:\s*(?:["']?(\$\{\{[\s\S]*?\}\})["']?|([^,\r\n}]+))/gi;
+  let match;
+  while ((match = re.exec(uncommented)) !== null) {
+    if (isTruthyCancelInProgressValue(match[1] ?? match[2])) {
+      hasCancelInProgress = true;
+      break;
+    }
+  }
+  return { hasConcurrency, hasCancelInProgress };
+}
+
+function detectTriggers(uncommented) {
+  const hasPullRequestKey = /^\s*pull_request(_target)?\s*:/m.test(uncommented);
+  const hasPushKey = /^\s*push\s*:/m.test(uncommented);
+
+  let hasPullRequestInline = false;
+  let hasPushInline = false;
+  const onLineMatch = uncommented.match(/^on\s*:\s*([^\r\n]+)$/m);
+  if (onLineMatch) {
+    const val = onLineMatch[1].trim();
+    if (/\bpull_request(_target)?\b/.test(val)) hasPullRequestInline = true;
+    if (/\bpush\b/.test(val)) hasPushInline = true;
+  }
+
+  return {
+    hasPullRequestTrigger: hasPullRequestKey || hasPullRequestInline,
+    hasPushTrigger: hasPushKey || hasPushInline
+  };
+}
 
 /**
  * Inspect local GitHub Actions YAML files for high-leverage cost & churn gaps.
@@ -36,11 +115,10 @@ export function scanLocalWorkflows(workflowsDir) {
     const nameMatch = content.match(/^name:\s*["']?([^"'\r\n]+)["']?/m);
     const workflowName = nameMatch ? nameMatch[1].trim() : filename;
 
-    const hasConcurrency = /^concurrency\s*:/m.test(content);
-    const hasCancelInProgress = /cancel-in-progress\s*:\s*true\b/i.test(content);
-    const hasPullRequestTrigger = /\bpull_request(_target)?\s*:/m.test(content);
-    const hasPushTrigger = /\bpush\s*:/m.test(content);
-    const hasPathsIgnore = /\bpaths-ignore\s*:/m.test(content);
+    const uncommented = stripYamlComments(content);
+    const { hasConcurrency, hasCancelInProgress } = detectConcurrencyConfig(uncommented);
+    const { hasPullRequestTrigger, hasPushTrigger } = detectTriggers(uncommented);
+    const hasPathsIgnore = /\bpaths-ignore\s*:/m.test(uncommented);
 
     // Find job blocks under top-level `jobs:`
     const jobsMissingTimeout = [];
@@ -147,7 +225,14 @@ export function buildRecommendations(report, localWorkflows = []) {
     const overlapMin = report.churn.overlappingWasteMinutes || 0;
     const burstMin = report.churn.rapidRepushBursts.reduce((s, b) => s + b.supersededBillableMinutes, 0);
     const estSaveMin = round1(Math.max(overlapMin, burstMin * 0.6));
-    const estMonthlyUsd = round2(estSaveMin * 0.008 * projectionFactor);
+    const overlapUsd = report.churn.overlappingWasteUsd;
+    const hasBurstUsd = report.churn.rapidRepushBursts.some((b) => typeof b.supersededUsd === "number");
+    const burstUsd = report.churn.rapidRepushBursts.reduce((s, b) => s + (b.supersededUsd || 0), 0);
+    const estSaveObservedUsd =
+      typeof overlapUsd === "number" || hasBurstUsd
+        ? Math.max(overlapUsd || 0, burstUsd * 0.6)
+        : estSaveMin * BASE_LINUX_USD_PER_MIN;
+    const estMonthlyUsd = round2(estSaveObservedUsd * projectionFactor);
 
     const reasons = [];
     if (report.churn.overlappingUnCancelledCount > 0) {
@@ -196,7 +281,7 @@ export function buildRecommendations(report, localWorkflows = []) {
       workflow: targetWf,
       estimatedSaveMinutes: round1(macBillable * 0.65),
       estimatedMonthlySaveUsd: estMonthlyUsd,
-      why: `macOS runners account for ${round1(macSharePct)}% of total billable minutes (${round1(macBillable)} min, ~$${round2(macMonthlyUsd)}/mo private-repo equiv) due to the 10x billing multiplier.`,
+      why: `macOS runners account for ${round1(macSharePct)}% of total billable minutes (${round1(macBillable)} min, ~$${round2(macMonthlyUsd)}/mo at 2026 rates) due to the $0.062/min rate and 10x plan-minute quota multiplier.`,
       patchYaml: `jobs:\n  test-macos:\n    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'run-macos')\n    runs-on: macos-14\n    timeout-minutes: 15`
     });
   }

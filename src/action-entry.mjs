@@ -1,4 +1,4 @@
-// GitHub Marketplace Action (node20) entrypoint for actburn.
+// GitHub Marketplace Action (node24) entrypoint for actburn.
 // Reads INPUT_* environment variables, writes GITHUB_STEP_SUMMARY & GITHUB_OUTPUT,
 // optionally writes a single-file HTML report, and enforces optional budget gates.
 
@@ -99,7 +99,7 @@ export async function runAction() {
   }
 }
 
-// Execute when invoked directly by GitHub Actions node20 runner
+// Execute when invoked directly by GitHub Actions node24 runner
 const isDirectRun =
   process.argv[1] &&
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));

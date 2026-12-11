@@ -385,9 +385,9 @@ html, body {
 .runner-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px 22px;
-  margin-top: 10px;
-  font-size: 12px;
+  gap: 6px 16px;
+  margin-top: 9px;
+  font-size: 11.5px;
   color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -813,10 +813,10 @@ export function renderHtml(report) {
     .join("");
 
   const runnerLegendHtml = report.runners
-    .map(
-      (r) =>
-        `<span class="legend-item"><span class="swatch" style="background:${runnerColor(r.tier)}"></span><strong>${escapeHtml(r.label)}</strong> ${r.sharePct}% · ${r.billableMinutes} min · ${escapeHtml(formatUsd(r.monthlyUsd))}/mo</span>`
-    )
+    .map((r) => {
+      const compactLabel = r.label.replace(/\/min\b/g, "/m");
+      return `<span class="legend-item" title="${escapeHtml(r.label)}: ${r.billableMinutes} billable min (${r.rawMinutes} raw min)"><span class="swatch" style="background:${runnerColor(r.tier)}"></span><strong>${escapeHtml(compactLabel)}</strong> ${r.sharePct}% · ${escapeHtml(formatUsd(r.monthlyUsd))}/mo</span>`;
+    })
     .join("");
 
   const cacheHtml =
@@ -996,7 +996,7 @@ export function renderHtml(report) {
 
       <div class="runner-strip">
         <div class="runner-strip-head">
-          <span class="runner-strip-title">Runner Multiplier Billable Share</span>
+          <span class="runner-strip-title">Runner Cost &amp; Quota Share (2026 Official Pricing)</span>
           <span class="finding-wf">Queue wait: avg ${escapeHtml(formatDuration(summary.avgQueueSeconds))} · p95 ${escapeHtml(formatDuration(summary.p95QueueSeconds))}</span>
         </div>
         <div class="stacked-bar">${runnerSegsHtml}</div>
@@ -1055,7 +1055,7 @@ export function renderHtml(report) {
     </section>
 
     <footer class="footer">
-      <span>Generated offline by actburn v0.1.0 · Zero backend · Read-only audit</span>
+      <span>Generated offline by actburn v0.1.0 · ${escapeHtml(meta.pricingReference || "2026 GitHub Actions official runner pricing")} · Zero backend · Read-only audit</span>
       <span>Snapshot: ${escapeHtml(meta.fetchedAt)}</span>
     </footer>
   </main>
