@@ -1,0 +1,7 @@
+node_modules/
+.DS_Store
+coverage/
+*.log
+actburn-report.html
+ci-report.html
+.actburn-cache/

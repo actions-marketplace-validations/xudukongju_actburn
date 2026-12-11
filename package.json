@@ -1,0 +1,55 @@
+{
+  "name": "actburn",
+  "version": "0.1.0",
+  "description": "Zero-backend GitHub Actions critical-path, actions/cache bleed, runner multiplier billing, and AI agent PR churn auditor (CLI + Marketplace Action + single-file HTML waterfall).",
+  "type": "module",
+  "license": "MIT",
+  "author": "xudukongju",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xudukongju/actburn.git"
+  },
+  "homepage": "https://github.com/xudukongju/actburn#readme",
+  "bugs": {
+    "url": "https://github.com/xudukongju/actburn/issues"
+  },
+  "keywords": [
+    "github-actions",
+    "ci-cd",
+    "actions-cache",
+    "billing",
+    "performance",
+    "critical-path",
+    "devtools",
+    "cli",
+    "github-action",
+    "waterfall"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "actburn": "./bin/actburn.mjs"
+  },
+  "exports": {
+    "./analyzer": "./src/analyzer.mjs",
+    "./recommendations": "./src/recommendations.mjs",
+    "./github": "./src/github.mjs",
+    "./demo-data": "./src/demo-data.mjs",
+    "./render-html": "./src/render-html.mjs",
+    "./render-markdown": "./src/render-markdown.mjs",
+    "./render-terminal": "./src/render-terminal.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "action.yml",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "demo": "node ./bin/actburn.mjs --demo",
+    "smoke": "node ./bin/actburn.mjs --version && node ./bin/actburn.mjs --help && node ./bin/actburn.mjs --demo --json > /dev/null"
+  }
+}

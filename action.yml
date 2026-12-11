@@ -1,0 +1,68 @@
+name: "actburn — GitHub Actions Cost, Cache Bleed & Churn Auditor"
+description: "Audit GitHub Actions critical-path latency, runner multiplier billing, cache bleed, and agent/bot PR churn with zero backend."
+author: "xudukongju"
+branding:
+  icon: "flame"
+  color: "orange"
+
+inputs:
+  repo:
+    description: "Target repository in owner/repo format (defaults to current repository)."
+    required: false
+    default: ${{ github.repository }}
+  token:
+    description: "GitHub token with actions:read scope (defaults to GITHUB_TOKEN)."
+    required: false
+    default: ${{ github.token }}
+  runs:
+    description: "Number of recent workflow runs to analyze (1-100)."
+    required: false
+    default: "30"
+  days:
+    description: "Optional rolling lookback window in days."
+    required: false
+    default: ""
+  workflow:
+    description: "Optional workflow name or filename filter."
+    required: false
+    default: ""
+  with-logs:
+    description: "Fetch job logs to verify actions/cache hit/miss signals directly (true/false)."
+    required: false
+    default: "false"
+  local-workflows:
+    description: "Path to local .github/workflows directory for static YAML patch checks."
+    required: false
+    default: ".github/workflows"
+  html-path:
+    description: "Optional file path to write the self-contained interactive HTML report."
+    required: false
+    default: ""
+  write-summary:
+    description: "Append Markdown audit summary to GITHUB_STEP_SUMMARY (true/false)."
+    required: false
+    default: "true"
+  max-monthly-usd:
+    description: "Optional threshold: fail the step if projected 30-day private-repo spend exceeds this USD amount."
+    required: false
+    default: ""
+  max-waste-pct:
+    description: "Optional threshold: fail the step if wasted billable minutes percentage exceeds this number (0-100)."
+    required: false
+    default: ""
+
+outputs:
+  billable-minutes:
+    description: "Total GitHub-hosted billable minutes in the analyzed window."
+  monthly-usd:
+    description: "Projected 30-day private-repo equivalent spend in USD."
+  waste-pct:
+    description: "Percentage of billable minutes spent on cancelled, failed, or timed-out runs."
+  cache-bleed-minutes:
+    description: "Estimated cumulative minutes lost to cache misses."
+  report-html:
+    description: "Path to the generated HTML report, if html-path was provided."
+
+runs:
+  using: "node20"
+  main: "src/action-entry.mjs"
