@@ -4,6 +4,7 @@
 // Security invariant: strict HTML escaping + safe JSON script embedding (anti-XSS).
 
 import { formatDuration, formatUsd } from "./render-terminal.mjs";
+import { VERSION } from "./version.mjs";
 
 export function escapeHtml(value) {
   return String(value ?? "")
@@ -1055,7 +1056,7 @@ export function renderHtml(report) {
     </section>
 
     <footer class="footer">
-      <span>Generated offline by actburn v0.1.0 · ${escapeHtml(meta.pricingReference || "2026 GitHub Actions official runner pricing")} · Zero backend · Read-only audit</span>
+      <span>Generated offline by actburn v${escapeHtml(VERSION)} · ${escapeHtml(meta.pricingReference || "2026 GitHub Actions official runner pricing")} · Zero backend · Read-only audit</span>
       <span>Snapshot: ${escapeHtml(meta.fetchedAt)}</span>
     </footer>
   </main>

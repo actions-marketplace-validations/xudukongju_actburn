@@ -4,9 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { analyzeDataset } from "../src/analyzer.mjs";
-import { parseCliArgs, runCli } from "../src/cli.mjs";
+import { parseCliArgs, runCli, VERSION } from "../src/cli.mjs";
 import { createDemoDataset } from "../src/demo-data.mjs";
 import { renderHtml } from "../src/render-html.mjs";
+import { renderMarkdown, renderMermaidCostChart, sanitizeMermaidLabel } from "../src/render-markdown.mjs";
 
 function makeBufferIo() {
   let out = "";
@@ -164,4 +165,144 @@ test("repository source files contain no hardcoded personal paths and action.yml
 
   const actionYml = fs.readFileSync(path.join(repoRoot, "action.yml"), "utf8");
   assert.match(actionYml, /using:\s*["']?node24["']?/);
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+  assert.equal(pkg.version, VERSION);
+});
+
+test("CLI positional demo command and --format option work cleanly", async () => {
+  const io = makeBufferIo();
+  const code = await runCli(["demo", "--format", "json"], io);
+  assert.equal(code, 0);
+  const json = JSON.parse(io.getOut());
+  assert.equal(json.meta.repo, "acme-labs/edge-commerce");
+  assert.ok(json.matrixFamilies.length >= 1);
+
+  assert.throws(() => parseCliArgs(["--format", "xml"]), /--format/);
+  assert.throws(() => parseCliArgs(["--json", "--markdown"]), /Cannot combine/);
+});
+
+test("Mermaid cost chart sanitizes hostile workflow names and skips gracefully when total cost is 0", () => {
+  assert.equal(
+    sanitizeMermaidLabel(`CI: "Build" [prod] %%{init:{'theme':'dark'}}%% (v1)`),
+    "CI Build prod v1"
+  );
+
+  // 2 distinct hostile workflow names so workflow-slice path is exercised directly
+  const hostileDataset = {
+    repo: "org/mermaid-test",
+    isPrivate: true,
+    source: "fixture",
+    runs: [
+      {
+        id: 1,
+        name: `Build: "App" [main] %%{init:{'theme':'dark'}}%%`,
+        path: ".github/workflows/a.yml",
+        event: "push",
+        status: "completed",
+        conclusion: "success",
+        created_at: "2026-12-10T10:00:00Z",
+        run_started_at: "2026-12-10T10:00:05Z",
+        updated_at: "2026-12-10T10:02:05Z",
+        head_branch: "main",
+        actor: "alice",
+        actor_type: "User",
+        jobs: [
+          {
+            id: 10,
+            name: "build",
+            status: "completed",
+            conclusion: "success",
+            created_at: "2026-12-10T10:00:00Z",
+            started_at: "2026-12-10T10:00:05Z",
+            completed_at: "2026-12-10T10:02:05Z",
+            labels: ["macos-14"],
+            steps: []
+          }
+        ]
+      },
+      {
+        id: 2,
+        name: `Deploy (Prod) {v2}; <script>`,
+        path: ".github/workflows/b.yml",
+        event: "push",
+        status: "completed",
+        conclusion: "success",
+        created_at: "2026-12-10T11:00:00Z",
+        run_started_at: "2026-12-10T11:00:05Z",
+        updated_at: "2026-12-10T11:02:05Z",
+        head_branch: "main",
+        actor: "alice",
+        actor_type: "User",
+        jobs: [
+          {
+            id: 20,
+            name: "deploy",
+            status: "completed",
+            conclusion: "success",
+            created_at: "2026-12-10T11:00:00Z",
+            started_at: "2026-12-10T11:00:05Z",
+            completed_at: "2026-12-10T11:02:05Z",
+            labels: ["ubuntu-latest"],
+            steps: []
+          }
+        ]
+      }
+    ]
+  };
+
+  const report = analyzeDataset(hostileDataset);
+  const chart = renderMermaidCostChart(report);
+  assert.match(chart, /^```mermaid\npie showData/);
+  assert.match(chart, /Est 30-Day Spend by Workflow USD/);
+  assert.equal(chart.includes("%%{"), false);
+  assert.equal(chart.includes("init"), false);
+  assert.equal(chart.includes("<script>"), false);
+  const sliceLines = chart
+    .split("\n")
+    .filter((l) => l.startsWith('    "'));
+  assert.equal(sliceLines.length, 2);
+  for (const line of sliceLines) {
+    assert.match(line, /^    "[^":\[\]{}()%;<>]+" : \d+(\.\d{1,2})?$/);
+  }
+  assert.notEqual(sliceLines[0].split(" : ")[0], sliceLines[1].split(" : ")[0]);
+
+  // Self-hosted / $0 total cost must skip Mermaid chart gracefully
+  const zeroCostReport = analyzeDataset({
+    repo: "org/self-hosted",
+    isPrivate: true,
+    source: "fixture",
+    runs: [
+      {
+        id: 3,
+        name: "Self Hosted CI",
+        path: ".github/workflows/sh.yml",
+        event: "push",
+        status: "completed",
+        conclusion: "success",
+        created_at: "2026-12-10T10:00:00Z",
+        run_started_at: "2026-12-10T10:00:05Z",
+        updated_at: "2026-12-10T10:03:05Z",
+        head_branch: "main",
+        actor: "alice",
+        actor_type: "User",
+        jobs: [
+          {
+            id: 30,
+            name: "run",
+            status: "completed",
+            conclusion: "success",
+            created_at: "2026-12-10T10:00:00Z",
+            started_at: "2026-12-10T10:00:05Z",
+            completed_at: "2026-12-10T10:03:05Z",
+            labels: ["self-hosted", "linux"],
+            steps: []
+          }
+        ]
+      }
+    ]
+  });
+  assert.equal(renderMermaidCostChart(zeroCostReport), "");
+  const md = renderMarkdown(zeroCostReport);
+  assert.equal(md.includes("```mermaid"), false);
 });

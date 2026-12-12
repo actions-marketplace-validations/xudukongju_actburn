@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import zlib from "node:zlib";
+import { VERSION } from "./version.mjs";
 
 const API_BASE = "https://api.github.com";
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -121,7 +122,7 @@ export async function httpGet(urlStr, headers = {}, options = {}) {
 
   for (let redirects = 0; redirects <= maxRedirects; redirects += 1) {
     const reqHeaders = {
-      "User-Agent": "actburn/0.1.0",
+      "User-Agent": `actburn/${VERSION}`,
       "Accept-Encoding": "gzip, deflate",
       ...headers
     };

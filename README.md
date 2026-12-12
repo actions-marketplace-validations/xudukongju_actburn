@@ -1,14 +1,14 @@
 # actburn
 
-**Zero-backend GitHub Actions critical-path, `actions/cache` bleed, runner multiplier billing, and AI agent PR churn auditor.**
+**Zero-backend GitHub Actions critical-path, `actions/cache` bleed, runner multiplier billing, matrix waste, and before/after diff auditor.**
 
 [![CI](https://github.com/xudukongju/actburn/actions/workflows/ci.yml/badge.svg)](https://github.com/xudukongju/actburn/actions/workflows/ci.yml)
 [![Node >=20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-GitHub Actions hides where your CI time and budget actually go. A single `macos-14` job burns **$0.062/min** (**10x** included-plan Linux minutes) and rounds every job up to a whole minute; silent `actions/cache` misses turn 23-second installs into 2m 37s stalls; and automated coding agents or dependency bots pushing rapid commits onto the same PR without `concurrency.cancel-in-progress` quietly burn 30–50% of your minutes on superseded or failed runs.
+GitHub Actions hides where your CI time and budget actually go. A single `macos-14` job burns **$0.062/min** (**10x** included-plan Linux minutes) and rounds every job up to a whole minute; a `fail-fast: false` multi-OS matrix keeps burning macOS legs long after Linux fails; silent `actions/cache` misses turn 23-second installs into 2m 37s stalls; and unfiltered `push` + `pull_request` triggers or rapid bot/agent pushes without `concurrency.cancel-in-progress` quietly burn 30–50% of your minutes on duplicate or superseded runs.
 
-`actburn` pulls your recent workflow runs directly from the GitHub REST API (reusing `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token` — or anonymously on public repos), runs four attribution engines locally with **zero runtime dependencies** and **no SaaS backend**, and outputs a terminal summary, GitHub Job Summary Markdown, JSON, or a self-contained single-file interactive HTML waterfall report.
+`actburn` pulls your recent workflow runs directly from the GitHub REST API (reusing `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token` — or anonymously on public repos), runs its attribution engines locally with **zero runtime dependencies** and **no SaaS backend**, and outputs a terminal summary, GitHub Job Summary Markdown (with an embedded Mermaid cost chart), structured JSON, Before/After diffs, or a self-contained single-file interactive HTML waterfall report. It also supports a zero-API `--static-only` preflight for auditing `.github/workflows/*.yml` completely offline.
 
 <p align="center">
   <img src="./docs/preview.png" alt="actburn interactive single-file HTML waterfall report showing KPIs, p50/p95 step latency distribution, and runner multiplier share" width="100%" />
@@ -18,14 +18,18 @@ GitHub Actions hides where your CI time and budget actually go. A single `macos-
 
 ## Try It in 60 Seconds
 
-Run the offline built-in demo (0 tokens, 0 network calls):
+Run the offline built-in demo or static workflow preflight (0 tokens, 0 network calls):
 
 ```bash
 # Terminal audit on built-in anonymized sample data
-npx actburn --demo
+npx actburn demo
 
 # Generate the self-contained interactive HTML waterfall report
-npx actburn --demo --html actburn-report.html
+npx actburn demo --html actburn-report.html
+
+# Run zero-API offline preflight checks on local .github/workflows/*.yml
+npx actburn scan --static-only
+npx actburn scan --static-only --format markdown --fail-on-high
 ```
 
 Audit any real repository (automatically uses `GITHUB_TOKEN`, `GH_TOKEN`, `gh auth token`, or anonymous public access):
@@ -40,9 +44,12 @@ npx actburn --runs 25 --local-workflows .github/workflows
 # Fetch job logs to directly verify actions/cache hit vs miss lines
 npx actburn owner/repo --runs 25 --with-logs --html report.html
 
-# Output Markdown or JSON, or enforce budget thresholds in CI (exits 2 on breach)
-npx actburn owner/repo --markdown
-npx actburn owner/repo --json --max-monthly-usd 100 --max-waste-pct 30
+# Output Markdown (with Mermaid cost pie chart) or JSON, and enforce budget gates (exits 2 on breach)
+npx actburn owner/repo --format markdown
+npx actburn owner/repo --format json --max-monthly-usd 100 --max-waste-pct 30
+
+# Compare two JSON reports and fail CI if projected monthly spend regresses beyond $10/mo
+npx actburn diff before.json after.json --format markdown --fail-on-increase 10
 ```
 
 ---
@@ -60,19 +67,29 @@ npx actburn owner/repo --json --max-monthly-usd 100 --max-waste-pct 30
    - Larger runners (billed directly per minute outside standard included quotas): Linux x64 (`4c $0.012`, `8c $0.022`, `16c $0.042`), Linux arm64 (`4c $0.008`, `8c $0.014`), Windows x64 (`4c $0.022`, `8c $0.042`), Windows arm64 (`4c $0.014`, `8c $0.026`), macOS 12-core large (`$0.077/min`), macOS 5-core M2 Pro xlarge (`$0.102/min`), plus `self-hosted` (**`$0/min`**, tracked separately)  
    *Note: GitHub-hosted standard runners are free on public repositories. `actburn` always labels public-repo runs clearly and shows private-repo equivalent quota minutes and 2026 USD estimates.*
 
-3. **Cache Bleed Attribution (`verified-log` vs `inferred-bimodal`)**  
+3. **Matrix Family Attribution & `fail-fast: false` Waste**  
+   Groups matrix child jobs (for example `test (ubuntu-latest, 22)`, `test (macos-14, 22)`, `test (windows-latest, 22)`) into their parent matrix family to surface:
+   - Exact USD share driven by macOS (`10x`) and Windows (`2x`) legs vs Linux (`1x`) legs.
+   - Post-failure sibling waste when one leg fails early while other legs continue running (`fail-fast: false` or slow cancellation), quantified using exact whole-minute billing deltas.
+
+4. **Cache Bleed Attribution (`verified-log` vs `inferred-bimodal`)**  
    Quantifies hit rate, hit vs miss median duration, per-miss penalty seconds, and cumulative lost minutes through two explicitly labeled evidence paths:
    - `verified-log` (`--with-logs`): parses job logs directly for `Cache restored from key:` / `Cache not found for input keys:` and cache reservation errors.
    - `inferred-bimodal` (fast default): runs an optimal 1D two-cluster split on cache-adjacent install/build steps (guarded by minimum sample count `>= 5`, `>= 1.8x` slow/fast median ratio, and `>= 15s` absolute penalty so noisy or small samples are never over-reported).
 
-4. **Agent / Bot Retry & Cancellation Churn + Copy-Paste YAML Patches**  
-   Breaks down wasted billable minutes across `cancelled`, `failure`, and `timed_out`; attributes churn by AI coding agents (`claude`, `copilot`, `codex`, `devin`, `cursor`, `aider`, etc.), dependency bots (`dependabot`, `renovate`), and rapid repush bursts (`<= 15 min` on the same branch/PR); detects overlapping uncancelled runs; and combines telemetry with optional local `.github/workflows/*.yml` scanning to emit ready-to-paste YAML fixes.
+5. **Agent / Bot Churn, Static YAML Preflight & Before/After Diffs**  
+   Breaks down wasted billable minutes across `cancelled`, `failure`, and `timed_out`; attributes churn by AI coding agents (`claude`, `copilot`, `codex`, `devin`, `cursor`, `aider`, etc.), dependency bots (`dependabot`, `renovate`), and rapid repush bursts (`<= 15 min` on the same branch/PR); and scans local `.github/workflows/*.yml` offline to catch:
+   - Unfiltered `push` + `pull_request` double triggers (causing duplicate CI runs on every PR branch push).
+   - Missing `concurrency.cancel-in-progress: true` on pull-request workflows.
+   - Missing `timeout-minutes` on standard `runs-on:` jobs (reusable workflow caller jobs using job-level `uses:` are automatically exempted to stay valid GitHub Actions YAML).
+   - `fail-fast: false` on multi-OS / macOS matrices and uncached `actions/setup-node`.
+   - `actburn diff <before.json> <after.json>` tracks spend, waste, cache bleed, p95 wall time, and newly introduced vs resolved findings across commits or PRs.
 
 ---
 
 ## GitHub Marketplace Action (`node24`)
 
-Drop `actburn` into a scheduled workflow or pull request check (runs natively on GitHub Actions' `node24` runtime) to publish a Markdown audit card to `GITHUB_STEP_SUMMARY`, optionally upload the interactive HTML report as an artifact, and fail when projected spend or waste percentage crosses your threshold:
+Drop `actburn` into a scheduled workflow or pull request check (runs natively on GitHub Actions' `node24` runtime) to publish a Markdown audit card with a Mermaid cost breakdown chart to `GITHUB_STEP_SUMMARY`, compare against an optional baseline JSON report, upload the interactive HTML report as an artifact, and fail when projected spend, waste percentage, or spend delta crosses your threshold:
 
 ```yaml
 name: CI Cost & Churn Audit
@@ -95,12 +112,15 @@ jobs:
 
       - name: Run actburn audit
         id: actburn
-        uses: xudukongju/actburn@v0.1.0
+        uses: xudukongju/actburn@v0.1.1
         with:
           runs: "30"
           local-workflows: ".github/workflows"
+          baseline-path: ".actburn/baseline.json"
+          json-path: "actburn-report.json"
           html-path: "actburn-report.html"
           max-waste-pct: "35"
+          fail-on-increase: "25"
           # max-monthly-usd: "150"
 
       - name: Upload interactive HTML waterfall
@@ -122,20 +142,25 @@ jobs:
 | `workflow` | `""` | Optional workflow name/path substring filter |
 | `with-logs` | `false` | Download job logs for `verified-log` cache attribution |
 | `local-workflows` | `.github/workflows` | Local workflow directory for static YAML checks |
+| `static-only` | `false` | Run offline static workflow preflight with zero GitHub API calls |
+| `fail-on-high` | `false` | When `static-only` is `true`, fail if high-severity findings exist |
+| `baseline-path` | `""` | Optional baseline JSON report path for Before/After diff in `GITHUB_STEP_SUMMARY` |
+| `json-path` | `""` | Optional output path for structured JSON audit report |
 | `html-path` | `""` | Optional output path for single-file HTML report |
-| `write-summary` | `true` | Append Markdown report to `GITHUB_STEP_SUMMARY` |
+| `write-summary` | `true` | Append Markdown report (with Mermaid chart and optional diff) to `GITHUB_STEP_SUMMARY` |
 | `max-monthly-usd` | `""` | Fail step if projected 30-day USD exceeds value |
 | `max-waste-pct` | `""` | Fail step if wasted billable minutes % exceeds value |
+| `fail-on-increase` | `""` | Fail step if projected 30-day USD delta vs `baseline-path` exceeds USD value |
 
-Outputs: `billable-minutes`, `monthly-usd`, `waste-pct`, `cache-bleed-minutes`, `report-html`.
+Outputs: `billable-minutes`, `monthly-usd`, `monthly-usd-delta`, `waste-pct`, `cache-bleed-minutes`, `report-html`, `report-json`.
 
 ---
 
 ## How `actburn` Compares
 
-| Tool | Multi-run `p50`/`p95` Critical Path | Runner Multiplier Billing | Cache Miss Penalty Attribution | Agent / Bot Churn + YAML Fixes | Backend Required |
+| Tool | Multi-run `p50`/`p95` Critical Path | Runner Multiplier & Matrix Waste | Cache Miss Penalty Attribution | Static Preflight, Diff & YAML Fixes | Backend Required |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`actburn`** | Yes | Yes (1x / 2x / 10x / Larger) | Yes (`verified-log` & `inferred-bimodal`) | Yes | **None (CLI + Action + HTML)** |
+| **`actburn`** | Yes | Yes (1x / 2x / 10x / Larger + `fail-fast`) | Yes (`verified-log` & `inferred-bimodal`) | Yes (Offline preflight + `diff` + Action) | **None (CLI + Action + HTML)** |
 | `Kesin11/actions-timeline` | Single run only (Mermaid) | No | No | No | None |
 | `actions/gh-actions-cache` | Archived (cache CRUD only) | No | No | No | None |
 | `dash0hq/otel-cicd-action` | Via OTel backend | No | No | No | Full OTel / SaaS stack |
@@ -147,20 +172,28 @@ Outputs: `billable-minutes`, `monthly-usd`, `waste-pct`, `cache-bleed-minutes`, 
 
 ```text
 actburn [owner/repo] [options]
+actburn demo [--html report.html] [--format terminal|markdown|json]
+actburn scan --static-only [workflows-dir] [--format terminal|markdown|json] [--fail-on-high]
+actburn diff <before.json> <after.json> [--format terminal|markdown|json] [--fail-on-increase <usd>]
 
   --demo                    Offline built-in sample dataset (0 token)
+  --static-only             Scan local .github/workflows/*.yml offline with 0 API calls
   --input <path>            Analyze a local JSON fixture offline
   --runs <N>                Recent completed runs to analyze (default: 25, max: 100)
   --days <N>                Limit runs to the last N days
   --workflow <name>         Filter by workflow name or filename substring
   --with-logs               Verify actions/cache hits/misses directly from job logs
   --local-workflows <dir>   Scan local .github/workflows/*.yml for static patches
-  --json                    Print structured JSON report to stdout
-  --markdown                Print GitHub-Flavored Markdown report to stdout
+  --format <type>           Output format: terminal | markdown | json (default: terminal)
+  --json                    Shorthand for --format json
+  --markdown                Shorthand for --format markdown
   --html <path>             Write self-contained interactive HTML report
   --no-cache                Bypass temporary read-only API response cache
   --max-monthly-usd <num>   Exit code 2 if projected 30d spend exceeds limit
   --max-waste-pct <num>     Exit code 2 if wasted billable minutes % exceeds limit
+  --fail-on-increase <usd>  (diff) Exit code 1 if projected 30d USD delta exceeds threshold
+  --fail-on-high            (--static-only) Exit code 1 if high-severity findings exist
+  --strict                  (--static-only) Exit code 1 if high or medium findings exist
 ```
 
 ---
@@ -168,7 +201,7 @@ actburn [owner/repo] [options]
 ## Privacy & Read-Only Guarantee
 
 - **Strictly read-only**: `actburn` only issues `GET` requests to GitHub's Actions REST API and never modifies repositories, caches, workflows, or pull requests.
-- **Zero telemetry, zero backend**: all analysis and HTML rendering execute locally in Node.js (`>=20` for CLI, `node24` for the GitHub Action) with zero third-party runtime dependencies.
+- **Zero telemetry, zero backend**: all analysis, diffing, static scanning, and HTML rendering execute locally in Node.js (`>=20` for CLI, `node24` for the GitHub Action) with zero third-party runtime dependencies.
 - **Token & cache hygiene**: `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token` (or an explicit `GH_BIN` override) credentials stay in memory only, are stripped automatically on cross-origin log redirects, and `--with-logs` job log text is processed strictly in memory without writing plaintext logs to `/tmp`. Standard metadata cache files live under a per-UID `0700` temp directory with `0600` file permissions.
 
 ## License

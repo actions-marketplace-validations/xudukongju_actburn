@@ -102,6 +102,31 @@ export function renderTerminal(report, options = {}) {
     lines.push("");
   }
 
+  // Matrix Families & fail-fast: false waste
+  if (Array.isArray(report.matrixFamilies) && report.matrixFamilies.length > 0) {
+    lines.push(`${c.bold}MATRIX FAMILIES & FAIL-FAST ATTRIBUTION${c.reset}`);
+    lines.push(
+      `  ${padRight("Family", 22)} ${padLeft("Legs", 5)} ${padLeft("Est/30d", 10)} ${padLeft("Non-Linux$", 11)} ${padLeft("Fail-Fast Waste", 22)}`
+    );
+    lines.push(`  ${"-".repeat(74)}`);
+    for (const mf of report.matrixFamilies.slice(0, 6)) {
+      const nonLinux =
+        mf.macosUsdSharePct > 0
+          ? `${mf.macosUsdSharePct}% mac`
+          : mf.windowsUsdSharePct > 0
+            ? `${mf.windowsUsdSharePct}% win`
+            : "0%";
+      const ffWaste =
+        mf.postFirstFailureWastedMinutes > 0
+          ? `${mf.postFirstFailureWastedMinutes}m (${formatUsd(mf.postFirstFailureWastedMonthlyUsd)}/mo)`
+          : "0m";
+      lines.push(
+        `  ${padRight(mf.family, 22)} ${padLeft(mf.legCount, 5)} ${padLeft(formatUsd(mf.monthlyUsd), 10)} ${padLeft(nonLinux, 11)} ${padLeft(ffWaste, 22)}`
+      );
+    }
+    lines.push("");
+  }
+
   // Critical Path Steps
   if (report.criticalPath.steps.length > 0) {
     lines.push(`${c.bold}CRITICAL PATH BOTTLENECK STEPS (TOP 8 BY p95)${c.reset}`);
@@ -172,6 +197,49 @@ export function renderTerminal(report, options = {}) {
   lines.push(
     `${c.dim}Pricing basis: ${meta.pricingReference || "2026 GitHub Actions official runner pricing"} (standard quota multipliers 1x/2x/10x; USD billed at exact per-minute SKU rates).${c.reset}`
   );
+  lines.push("");
+
+  return lines.join("\n");
+}
+
+export function renderStaticTerminal(staticReport, options = {}) {
+  const useColor =
+    options.color !== undefined
+      ? Boolean(options.color)
+      : Boolean(process.stdout?.isTTY) && !process.env.NO_COLOR;
+
+  const c = {
+    reset: useColor ? "\x1b[0m" : "",
+    bold: useColor ? "\x1b[1m" : "",
+    dim: useColor ? "\x1b[2m" : "",
+    accent: useColor ? "\x1b[38;5;166m" : "",
+    teal: useColor ? "\x1b[36m" : "",
+    red: useColor ? "\x1b[31m" : ""
+  };
+
+  const { meta, summary, findings } = staticReport;
+  const lines = [];
+  lines.push("");
+  lines.push(
+    `${c.bold}${c.accent}actburn static-only${c.reset} ${c.bold}${meta.workflowsDir}${c.reset} ${c.dim}(${summary.workflowsScanned} workflow file(s), 0 API calls)${c.reset}`
+  );
+  lines.push(
+    `  Findings: ${summary.highCount > 0 ? c.accent : c.teal}${summary.highCount} high${c.reset}, ${summary.mediumCount} medium, ${summary.lowCount} low${summary.reusableCallerJobsCount > 0 ? ` ${c.dim}(${summary.reusableCallerJobsCount} reusable caller job(s) exempted from timeout checks)${c.reset}` : ""}`
+  );
+  lines.push("");
+
+  if (findings.length === 0) {
+    lines.push(`  ${c.teal}No static workflow cost or churn traps detected.${c.reset}`);
+    lines.push("");
+    return lines.join("\n");
+  }
+
+  lines.push(`${c.bold}STATIC FINDINGS${c.reset}`);
+  for (const f of findings) {
+    const sevColor = f.severity === "high" ? c.accent : f.severity === "medium" ? c.bold : c.dim;
+    lines.push(`  ${sevColor}[${f.severity.toUpperCase()}]${c.reset} ${c.bold}${f.title}${c.reset} ${c.dim}(${f.file} · ${f.ruleId})${c.reset}`);
+    lines.push(`    ${c.dim}${f.why}${c.reset}`);
+  }
   lines.push("");
 
   return lines.join("\n");

@@ -7,6 +7,7 @@ import {
   classifyRunner,
   detectBimodalSplit,
   parseCacheLogSignals,
+  parseMatrixJobName,
   percentile
 } from "../src/analyzer.mjs";
 
@@ -342,4 +343,145 @@ test("analyzeDataset collapses dynamic Dependabot per-update workflow suffixes",
   assert.equal(report.workflows.length, 1);
   assert.equal(report.workflows[0].name, "npm_and_yarn in /.");
   assert.equal(report.workflows[0].runs, 2);
+});
+
+test("parseMatrixJobName parses standard and nested matrix job names cleanly", () => {
+  assert.deepEqual(parseMatrixJobName("test (ubuntu-latest, 22)"), {
+    family: "test",
+    matrixLabel: "ubuntu-latest, 22"
+  });
+  assert.deepEqual(parseMatrixJobName("build (linux (x64), node-20)"), {
+    family: "build",
+    matrixLabel: "linux (x64), node-20"
+  });
+  assert.equal(parseMatrixJobName("lint"), null);
+  assert.equal(parseMatrixJobName("(only-parens)"), null);
+  assert.equal(parseMatrixJobName("broken (unclosed"), null);
+});
+
+test("analyzeDataset aggregates matrixFamilies, multi-OS USD share, and fail-fast: false post-failure waste", () => {
+  const base = Date.parse("2026-12-01T10:00:00Z");
+
+  // Run 1: Ubuntu fails at +45s; macOS runs until +285s (240s past failure, wasting 4 whole minutes = 40 quota min = $0.248);
+  // Windows cancels cleanly at +60s (only 15s past failure, <= 30s grace -> 0 waste).
+  const run1 = {
+    id: 1,
+    name: "CI",
+    path: ".github/workflows/ci.yml",
+    event: "pull_request",
+    status: "completed",
+    conclusion: "failure",
+    created_at: new Date(base).toISOString(),
+    run_started_at: new Date(base).toISOString(),
+    updated_at: new Date(base + 285_000).toISOString(),
+    head_branch: "feat/x",
+    actor: "alice",
+    actor_type: "User",
+    jobs: [
+      {
+        id: 11,
+        name: "test (ubuntu-latest, 22)",
+        status: "completed",
+        conclusion: "failure",
+        created_at: new Date(base).toISOString(),
+        started_at: new Date(base).toISOString(),
+        completed_at: new Date(base + 45_000).toISOString(),
+        labels: ["ubuntu-latest"],
+        steps: []
+      },
+      {
+        id: 12,
+        name: "test (macos-14, 22)",
+        status: "completed",
+        conclusion: "success",
+        created_at: new Date(base).toISOString(),
+        started_at: new Date(base).toISOString(),
+        completed_at: new Date(base + 285_000).toISOString(),
+        labels: ["macos-14"],
+        steps: []
+      },
+      {
+        id: 13,
+        name: "test (windows-latest, 22)",
+        status: "completed",
+        conclusion: "cancelled",
+        created_at: new Date(base).toISOString(),
+        started_at: new Date(base).toISOString(),
+        completed_at: new Date(base + 60_000).toISOString(),
+        labels: ["windows-latest"],
+        steps: []
+      },
+      // Single non-matrix parenthesized job (only 1 leg name) should NOT appear in matrixFamilies
+      {
+        id: 14,
+        name: "deploy (staging)",
+        status: "completed",
+        conclusion: "success",
+        created_at: new Date(base).toISOString(),
+        started_at: new Date(base).toISOString(),
+        completed_at: new Date(base + 30_000).toISOString(),
+        labels: ["ubuntu-latest"],
+        steps: []
+      }
+    ]
+  };
+
+  // Run 2: Ubuntu fails at +60s; queued Windows leg starts AFTER failure (+90s to +210s -> wastes all 2 whole min = 4 quota min = $0.020)
+  const base2 = base + 86_400_000;
+  const run2 = {
+    id: 2,
+    name: "CI",
+    path: ".github/workflows/ci.yml",
+    event: "pull_request",
+    status: "completed",
+    conclusion: "failure",
+    created_at: new Date(base2).toISOString(),
+    run_started_at: new Date(base2).toISOString(),
+    updated_at: new Date(base2 + 210_000).toISOString(),
+    head_branch: "feat/y",
+    actor: "bob",
+    actor_type: "User",
+    jobs: [
+      {
+        id: 21,
+        name: "test (ubuntu-latest, 22)",
+        status: "completed",
+        conclusion: "failure",
+        created_at: new Date(base2).toISOString(),
+        started_at: new Date(base2).toISOString(),
+        completed_at: new Date(base2 + 60_000).toISOString(),
+        labels: ["ubuntu-latest"],
+        steps: []
+      },
+      {
+        id: 22,
+        name: "test (windows-latest, 22)",
+        status: "completed",
+        conclusion: "success",
+        created_at: new Date(base2).toISOString(),
+        started_at: new Date(base2 + 90_000).toISOString(),
+        completed_at: new Date(base2 + 210_000).toISOString(),
+        labels: ["windows-latest"],
+        steps: []
+      }
+    ]
+  };
+
+  const report = analyzeDataset({ repo: "org/matrix", isPrivate: true, source: "fixture", runs: [run1, run2] });
+  assert.equal(report.schemaVersion, "1.1");
+  assert.equal(report.matrixFamilies.length, 1);
+
+  const fam = report.matrixFamilies[0];
+  assert.equal(fam.family, "test");
+  assert.equal(fam.legCount, 3);
+  assert.equal(fam.hasMultiOsHotspot, true);
+  assert.ok(fam.macosUsdSharePct > 70, `expected macOS USD share > 70%, got ${fam.macosUsdSharePct}`);
+  assert.equal(fam.failFastWasteRuns, 2);
+  // Run 1 macOS: total 5 min (285s -> ceil 5) minus 1 min before failure (45s -> ceil 1) = 4 min * 10x = 40 quota min ($0.248)
+  // Run 2 Windows: started after failure -> all 2 min * 2x = 4 quota min ($0.020)
+  assert.equal(fam.postFirstFailureWastedMinutes, 44);
+  assert.equal(fam.postFirstFailureWastedUsd, 0.27);
+  assert.equal(report.summary.matrixFamilyCount, 1);
+  assert.equal(report.summary.matrixFailFastWasteMinutes, 44);
+  assert.ok(report.summary.matrixFailFastWasteMonthlyUsd > 0);
 });

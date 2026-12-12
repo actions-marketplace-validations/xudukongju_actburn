@@ -1,5 +1,5 @@
 name: "actburn — GitHub Actions Cost, Cache Bleed & Churn Auditor"
-description: "Audit GitHub Actions critical-path latency, runner multiplier billing, cache bleed, and agent/bot PR churn with zero backend."
+description: "Audit GitHub Actions critical-path latency, runner multiplier billing, cache bleed, matrix fail-fast waste, and before/after diffs with zero backend."
 author: "xudukongju"
 branding:
   icon: "flame"
@@ -34,12 +34,28 @@ inputs:
     description: "Path to local .github/workflows directory for static YAML patch checks."
     required: false
     default: ".github/workflows"
+  static-only:
+    description: "Run offline static workflow preflight checks only with zero GitHub API calls (true/false)."
+    required: false
+    default: "false"
+  fail-on-high:
+    description: "When static-only is true, fail the step if high-severity findings exist (true/false)."
+    required: false
+    default: "false"
+  baseline-path:
+    description: "Optional path to a previous actburn JSON report to append a Before/After diff table to GITHUB_STEP_SUMMARY."
+    required: false
+    default: ""
+  json-path:
+    description: "Optional file path to write the structured JSON audit report (can be saved as a baseline)."
+    required: false
+    default: ""
   html-path:
     description: "Optional file path to write the self-contained interactive HTML report."
     required: false
     default: ""
   write-summary:
-    description: "Append Markdown audit summary to GITHUB_STEP_SUMMARY (true/false)."
+    description: "Append Markdown audit summary (with Mermaid cost chart and optional baseline diff) to GITHUB_STEP_SUMMARY (true/false)."
     required: false
     default: "true"
   max-monthly-usd:
@@ -50,18 +66,26 @@ inputs:
     description: "Optional threshold: fail the step if wasted billable minutes percentage exceeds this number (0-100)."
     required: false
     default: ""
+  fail-on-increase:
+    description: "Optional regression gate: fail the step if monthly USD delta vs baseline-path exceeds this USD amount."
+    required: false
+    default: ""
 
 outputs:
   billable-minutes:
     description: "Total GitHub-hosted billable minutes in the analyzed window."
   monthly-usd:
     description: "Projected 30-day private-repo equivalent spend in USD."
+  monthly-usd-delta:
+    description: "Projected 30-day USD delta compared to baseline-path, if baseline-path was provided and found."
   waste-pct:
     description: "Percentage of billable minutes spent on cancelled, failed, or timed-out runs."
   cache-bleed-minutes:
     description: "Estimated cumulative minutes lost to cache misses."
   report-html:
     description: "Path to the generated HTML report, if html-path was provided."
+  report-json:
+    description: "Path to the generated JSON report, if json-path was provided."
 
 runs:
   using: "node24"

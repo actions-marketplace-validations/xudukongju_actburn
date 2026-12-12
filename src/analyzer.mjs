@@ -440,6 +440,36 @@ function round2(n) {
 }
 
 /**
+ * Parse a GitHub Actions matrix job name such as "test (ubuntu-latest, 20)"
+ * into `{ family: "test", matrixLabel: "ubuntu-latest, 20" }`.
+ * Returns null if the job name does not have a trailing balanced `(...)` suffix.
+ */
+export function parseMatrixJobName(jobName) {
+  const str = String(jobName || "").trim();
+  if (!str.endsWith(")")) return null;
+
+  let depth = 0;
+  let openIdx = -1;
+  for (let i = str.length - 1; i >= 0; i -= 1) {
+    const ch = str[i];
+    if (ch === ")") depth += 1;
+    else if (ch === "(") {
+      depth -= 1;
+      if (depth === 0) {
+        openIdx = i;
+        break;
+      }
+    }
+  }
+  if (openIdx <= 0) return null;
+
+  const family = str.slice(0, openIdx).trim();
+  const matrixLabel = str.slice(openIdx + 1, -1).trim();
+  if (!family || !matrixLabel) return null;
+  return { family, matrixLabel };
+}
+
+/**
  * Reconstruct the critical-path job chain for a single workflow run.
  * Starts from the job finishing last (which literally determines wall-clock end time)
  * and walks backwards across likely sequential `needs:` handoffs.
@@ -512,6 +542,7 @@ export function analyzeDataset(dataset) {
   const stepAggMap = new Map();
   const actorMap = new Map();
   const conclusionMap = new Map();
+  const matrixFamilyMap = new Map();
 
   // Cache tracking maps
   const logCacheGroups = new Map(); // key: workflow||job||step -> { hits: number[], misses: number[], runnerMultiplierSum, count, reserveErrors }
@@ -866,6 +897,129 @@ export function analyzeDataset(dataset) {
         const sKey = `${workflowName}\u0000${cj.name}\u0000${st.name || `Step #${st.number || 0}`}`;
         const sAgg = stepAggMap.get(sKey);
         if (sAgg) sAgg.criticalRunHits += 1;
+      }
+    }
+
+    // Matrix family aggregation & fail-fast: false sibling waste attribution for this run
+    const runMatrixGroups = new Map();
+    for (const ej of evaluatedJobs) {
+      const parsed = parseMatrixJobName(ej.name);
+      if (!parsed) continue;
+      const familyKey = `${workflowName}\u0000${parsed.family}`;
+      if (!runMatrixGroups.has(familyKey)) {
+        runMatrixGroups.set(familyKey, { family: parsed.family, legs: [] });
+      }
+      runMatrixGroups.get(familyKey).legs.push(ej);
+    }
+
+    for (const [familyKey, group] of runMatrixGroups.entries()) {
+      if (!matrixFamilyMap.has(familyKey)) {
+        matrixFamilyMap.set(familyKey, {
+          workflow: workflowName,
+          family: group.family,
+          legNames: new Set(),
+          runs: 0,
+          totalJobs: 0,
+          failedRuns: 0,
+          failFastWasteRuns: 0,
+          rawMinutes: 0,
+          billableMinutes: 0,
+          observedUsd: 0,
+          postFirstFailureWastedRawMinutes: 0,
+          postFirstFailureWastedMinutes: 0,
+          postFirstFailureWastedUsd: 0,
+          byOs: new Map(),
+          byTier: new Map()
+        });
+      }
+      const mf = matrixFamilyMap.get(familyKey);
+      mf.runs += 1;
+
+      let earliestFailureMs = Infinity;
+      let earliestFailureJobId = null;
+
+      for (const leg of group.legs) {
+        mf.legNames.add(leg.name);
+        mf.totalJobs += 1;
+        mf.rawMinutes += leg.execSeconds / 60;
+        mf.billableMinutes += leg.billing.billableMinutes;
+        mf.observedUsd += leg.billing.costUsd;
+
+        const osKey = leg.runnerInfo.selfHosted ? "self-hosted" : leg.runnerInfo.os;
+        if (!mf.byOs.has(osKey)) {
+          mf.byOs.set(osKey, { os: osKey, jobs: 0, rawMinutes: 0, billableMinutes: 0, observedUsd: 0 });
+        }
+        const osAgg = mf.byOs.get(osKey);
+        osAgg.jobs += 1;
+        osAgg.rawMinutes += leg.execSeconds / 60;
+        osAgg.billableMinutes += leg.billing.billableMinutes;
+        osAgg.observedUsd += leg.billing.costUsd;
+
+        if (!mf.byTier.has(leg.runnerInfo.tier)) {
+          mf.byTier.set(leg.runnerInfo.tier, {
+            tier: leg.runnerInfo.tier,
+            label: leg.runnerInfo.label,
+            os: leg.runnerInfo.os,
+            multiplier: leg.runnerInfo.multiplier,
+            usdPerMin: leg.runnerInfo.usdPerMin,
+            selfHosted: leg.runnerInfo.selfHosted,
+            jobs: 0,
+            billableMinutes: 0,
+            observedUsd: 0
+          });
+        }
+        const tierAgg = mf.byTier.get(leg.runnerInfo.tier);
+        tierAgg.jobs += 1;
+        tierAgg.billableMinutes += leg.billing.billableMinutes;
+        tierAgg.observedUsd += leg.billing.costUsd;
+
+        if ((leg.conclusion === "failure" || leg.conclusion === "timed_out") && leg.completedMs !== null) {
+          if (leg.completedMs < earliestFailureMs) {
+            earliestFailureMs = leg.completedMs;
+            earliestFailureJobId = leg.id;
+          }
+        }
+      }
+
+      if (Number.isFinite(earliestFailureMs)) {
+        mf.failedRuns += 1;
+        let runPostFailRawMin = 0;
+        let runPostFailBillable = 0;
+        let runPostFailUsd = 0;
+
+        for (const leg of group.legs) {
+          if (leg.id === earliestFailureJobId) continue;
+          if (leg.startedMs === null || leg.completedMs === null || leg.execSeconds <= 0) continue;
+          // Allow 30s grace window for GitHub Actions fail-fast cancellation propagation
+          if (leg.completedMs <= earliestFailureMs + 30_000) continue;
+
+          const postFailureSec = (leg.completedMs - Math.max(leg.startedMs, earliestFailureMs)) / 1000;
+          if (postFailureSec <= 0) continue;
+
+          const actualRoundedMin = leg.billing.roundedMinutes;
+          const hypotheticalRoundedMin =
+            leg.startedMs >= earliestFailureMs
+              ? 0
+              : Math.ceil(Math.max(0, (earliestFailureMs - leg.startedMs) / 1000) / 60);
+          const wastedRoundedMin = Math.max(0, actualRoundedMin - hypotheticalRoundedMin);
+          const wastedBillable = leg.runnerInfo.selfHosted
+            ? 0
+            : round1(wastedRoundedMin * leg.runnerInfo.multiplier);
+          const wastedLegUsd = leg.runnerInfo.selfHosted
+            ? 0
+            : round4(wastedRoundedMin * leg.runnerInfo.usdPerMin);
+
+          runPostFailRawMin += postFailureSec / 60;
+          runPostFailBillable += wastedBillable;
+          runPostFailUsd += wastedLegUsd;
+        }
+
+        if (runPostFailRawMin > 0) {
+          mf.failFastWasteRuns += 1;
+          mf.postFirstFailureWastedRawMinutes += runPostFailRawMin;
+          mf.postFirstFailureWastedMinutes += runPostFailBillable;
+          mf.postFirstFailureWastedUsd += runPostFailUsd;
+        }
       }
     }
 
@@ -1229,6 +1383,73 @@ export function analyzeDataset(dataset) {
   const agentBotWasteMinutes = round1(automatedActors.reduce((s, a) => s + a.wastedBillableMinutes, 0));
   const agentBotMonthlyWasteUsd = round2(automatedActors.reduce((s, a) => s + a.monthlyWasteUsd, 0));
 
+  // --- Finalize Matrix Families ---
+  const matrixFamilies = [...matrixFamilyMap.values()]
+    .filter((mf) => mf.legNames.size >= 2)
+    .map((mf) => {
+      const totalUsd = mf.observedUsd;
+      const macUsd = mf.byOs.get("macos")?.observedUsd || 0;
+      const winUsd = mf.byOs.get("windows")?.observedUsd || 0;
+      const linuxUsd = mf.byOs.get("linux")?.observedUsd || 0;
+      const macosUsdSharePct = totalUsd > 0 ? round1((macUsd / totalUsd) * 100) : 0;
+      const windowsUsdSharePct = totalUsd > 0 ? round1((winUsd / totalUsd) * 100) : 0;
+      const linuxUsdSharePct = totalUsd > 0 ? round1((linuxUsd / totalUsd) * 100) : 0;
+      const nonLinuxUsdSharePct = round1(macosUsdSharePct + windowsUsdSharePct);
+      const hasLinux = mf.byOs.has("linux");
+      const hasMacos = mf.byOs.has("macos");
+      const hasWindows = mf.byOs.has("windows");
+      const hasMultiOsHotspot = hasLinux && (hasMacos || hasWindows) && (macUsd > 0 || windowsUsdSharePct >= 30);
+
+      const runnerTiers = [...mf.byTier.values()]
+        .map((t) => ({
+          tier: t.tier,
+          label: t.label,
+          os: t.os,
+          multiplier: t.multiplier,
+          usdPerMin: t.usdPerMin,
+          selfHosted: t.selfHosted,
+          jobs: t.jobs,
+          billableMinutes: round1(t.billableMinutes),
+          observedUsd: round2(t.observedUsd),
+          monthlyUsd: round2(t.observedUsd * projectionFactor),
+          usdSharePct: totalUsd > 0 ? round1((t.observedUsd / totalUsd) * 100) : 0
+        }))
+        .sort((a, b) => b.observedUsd - a.observedUsd || b.billableMinutes - a.billableMinutes);
+
+      return {
+        workflow: mf.workflow,
+        family: mf.family,
+        legCount: mf.legNames.size,
+        legs: [...mf.legNames].sort(),
+        runs: mf.runs,
+        totalJobs: mf.totalJobs,
+        failedRuns: mf.failedRuns,
+        failFastWasteRuns: mf.failFastWasteRuns,
+        rawMinutes: round1(mf.rawMinutes),
+        billableMinutes: round1(mf.billableMinutes),
+        observedUsd: round2(mf.observedUsd),
+        monthlyUsd: round2(mf.observedUsd * projectionFactor),
+        postFirstFailureWastedRawMinutes: round1(mf.postFirstFailureWastedRawMinutes),
+        postFirstFailureWastedMinutes: round1(mf.postFirstFailureWastedMinutes),
+        postFirstFailureWastedUsd: round2(mf.postFirstFailureWastedUsd),
+        postFirstFailureWastedMonthlyUsd: round2(mf.postFirstFailureWastedUsd * projectionFactor),
+        macosUsdSharePct,
+        windowsUsdSharePct,
+        linuxUsdSharePct,
+        nonLinuxUsdSharePct,
+        hasMultiOsHotspot,
+        runners: runnerTiers
+      };
+    })
+    .sort((a, b) => b.monthlyUsd - a.monthlyUsd || b.billableMinutes - a.billableMinutes);
+
+  const matrixFailFastWasteMinutes = round1(
+    matrixFamilies.reduce((s, m) => s + m.postFirstFailureWastedMinutes, 0)
+  );
+  const matrixFailFastWasteMonthlyUsd = round2(
+    matrixFamilies.reduce((s, m) => s + m.postFirstFailureWastedMonthlyUsd, 0)
+  );
+
   const wastePct = totalBillableMinutes > 0 ? round1((wastedBillableMinutes / totalBillableMinutes) * 100) : 0;
   const monthlyUsd = round2(observedUsd * projectionFactor);
   const avgQueueSeconds = allRunQueueSeconds.length
@@ -1236,7 +1457,7 @@ export function analyzeDataset(dataset) {
     : 0;
 
   return {
-    schemaVersion: "1.0",
+    schemaVersion: "1.1",
     meta: {
       repo,
       isPrivate,
@@ -1265,6 +1486,9 @@ export function analyzeDataset(dataset) {
       wastePct,
       cacheBleedMinutes: round1(totalCacheBleedMinutes),
       cacheBleedMonthlyUsd: round2(totalCacheBleedMonthlyUsd),
+      matrixFamilyCount: matrixFamilies.length,
+      matrixFailFastWasteMinutes,
+      matrixFailFastWasteMonthlyUsd,
       avgQueueSeconds,
       p95QueueSeconds: round1(percentile(allRunQueueSeconds, 0.95)),
       medianRunWallSeconds: round1(percentile(allRunWallSeconds, 0.5)),
@@ -1273,6 +1497,7 @@ export function analyzeDataset(dataset) {
     },
     workflows,
     runners,
+    matrixFamilies,
     criticalPath: {
       jobs: criticalJobs,
       steps: criticalSteps

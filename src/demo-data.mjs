@@ -96,9 +96,9 @@ export function createDemoDataset() {
 
     const linuxJob = makeJob({
       id: ++jobId,
-      name: "lint-and-unit (ubuntu-latest)",
+      name: "test (ubuntu-latest, 22)",
       labels: ["ubuntu-latest"],
-      conclusion: item.conclusion === "cancelled" ? "cancelled" : "success",
+      conclusion: item.conclusion === "cancelled" ? "cancelled" : item.macFail ? "failure" : "success",
       createdMs,
       queueSec: 8 + (runId % 9),
       logText,
@@ -107,7 +107,7 @@ export function createDemoDataset() {
         { name: "Setup Node & pnpm cache", sec: item.cacheHit ? 11 : 16 },
         { name: "Install pnpm dependencies", sec: installSec },
         { name: "Typecheck & ESLint", sec: 42 + (runId % 11) },
-        { name: "Run Vitest unit suite", sec: 64 + (runId % 15) }
+        { name: "Run Vitest unit suite", sec: item.macFail ? 22 : 64 + (runId % 15), conclusion: item.macFail ? "failure" : "success" }
       ]
     });
 
@@ -128,14 +128,14 @@ export function createDemoDataset() {
             { name: "Checkout repository", sec: 8 },
             { name: "Restore native toolchain cache", sec: item.cacheHit ? 14 : 34 },
             { name: "Install pnpm dependencies", sec: item.cacheHit ? 26 : 156 },
-            { name: "Build native addon & E2E", sec: item.macFail ? 195 : 178 + (runId % 28), conclusion: item.macFail ? "failure" : "success" }
+            { name: "Build native addon & E2E", sec: item.macFail ? 195 : 178 + (runId % 28), conclusion: "success" }
           ];
 
     const macJob = makeJob({
       id: ++jobId,
-      name: "e2e-native (macos-14)",
+      name: "test (macos-14, 22)",
       labels: ["macos-14"],
-      conclusion: item.macTimedOut ? "timed_out" : item.macCancelled ? "cancelled" : item.macFail ? "failure" : "success",
+      conclusion: item.macTimedOut ? "timed_out" : item.macCancelled ? "cancelled" : "success",
       createdMs,
       queueSec: item.macQueue,
       stepSpecs: macSteps
@@ -143,7 +143,7 @@ export function createDemoDataset() {
 
     const winJob = makeJob({
       id: ++jobId,
-      name: "compat-smoke (windows-latest)",
+      name: "test (windows-latest, 22)",
       labels: ["windows-latest"],
       conclusion: item.conclusion === "cancelled" ? "cancelled" : "success",
       createdMs,
@@ -337,8 +337,13 @@ export function createDemoLocalWorkflowFindings() {
       hasCancelInProgress: false,
       hasPullRequestTrigger: true,
       hasPushTrigger: true,
+      hasPushFilter: false,
+      hasUnfilteredDoubleTrigger: true,
       hasPathsIgnore: false,
-      jobsMissingTimeout: ["e2e-native", "compat-smoke"],
+      jobsMissingTimeout: ["test"],
+      reusableCallerJobs: [],
+      jobsWithFailFastFalse: [{ job: "test", usesMacOs: true, usesWindows: true }],
+      standardJobCount: 1,
       usesMacOs: true,
       usesSetupNode: true,
       hasSetupNodeCache: false,
